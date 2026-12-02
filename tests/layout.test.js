@@ -45,7 +45,12 @@ test('Interface: abertura, temas persistentes, responsividade e navegação por 
    const path=new URL(route.request().url()).pathname;let body={};
    if(path.endsWith('/auth/v1/user'))body=user;
    else if(path.endsWith('/rpc/bolso_access'))body=true;
-   else if(path.endsWith('/rpc/bolso_finance_period'))body={days:archived?20:0,rows:archived?previewRows:[]};
+   else if(path.endsWith('/rpc/bolso_finance_period')){
+    const key=route.request().postDataJSON().p_month;
+    const oldPart={...previewRows[1],accountRef:'itau-card',bank:'Itaú',ref:'7'.repeat(64),
+      date:key+'-15',billPeriod:key,installment:'4/6',amount:15,description:'Compra antiga fictícia'};
+    body=key===monthKey(-2)?{days:20,rows:[oldPart,{...oldPart,ref:'8'.repeat(64),absent:true}]}:{days:archived?20:0,rows:archived?previewRows:[]};
+   }
    else if(path.endsWith('/rpc/bolso_finance_archive')){archived=true;body=2;}
    else if(path.endsWith('/rpc/bolso_finance_classify')){
     const input=route.request().postDataJSON();previewRows.find(r=>r.ref===input.p_ref).chosen=input.p_category;body=null;
@@ -127,7 +132,11 @@ test('Interface: abertura, temas persistentes, responsividade e navegação por 
   const invoiceMonth=page.getByLabel('Mês da fatura');
   assert.match(await closed.innerText(),/400,00/);
   assert.equal(await open.getByRole('button').count(),2);
-  assert.match(await open.getByRole('button',{name:/Itaú/}).innerText(),/17,00/);
+  const itau=open.getByRole('button',{name:/Itaú/});
+  await itau.filter({hasText:'32,00'}).waitFor();
+  await itau.click();
+  assert.match(await page.locator('#invoice-expected').innerText(),/Parcela 6\/6.*Base: parcela 4\/6/);
+  await back.click();
   assert.doesNotMatch(await open.innerText(),/38,00|27,00/);
   assert.match(await open.innerText(),/85,50/);
   assert.equal(await invoiceMonth.inputValue(),'');

@@ -45,10 +45,47 @@ export function setupBankPreview(client,currentSession) {
   }
   const invoiceMonth=el('invoice-month');
   const renderCredit=setupCredit(amount);
-  let selectedPeriod='';
+  let selectedPeriod='', currentPage='';
+  let history = null;
+  const historyStatus=el('invoice-history-status');
+
+  async function loadInstallmentHistory() {
+    if (currentPage !== 'banks' || !snapshot?.to || currentSession() === null) return;
+    const month = snapshot.to.slice(0,7);
+    if (history?.month !== month) history={month, rows:new Map(),loading:false,lastAttempt:0};
+    const batch = history;
+    const session = currentSession();
+    if (batch.loading || Date.now()-batch.lastAttempt < 300000) return;
+    const [year,number] = month.split('-').map(Number);
+    // The archive uses purchase dates, which can precede the invoice month.
+    const months = Array.from({length:12},(_,i) =>
+      new Date(Date.UTC(year,number-2-i,1)).toISOString().slice(0,7)).filter(key=>!batch.rows.has(key));
+    if (!months.length) return;
+    batch.loading=true;
+    batch.lastAttempt=Date.now();
+    historyStatus.textContent='Conferindo parcelas no histórico…';
+    for (let start=0;start<months.length;start+=3) {
+      if (batch!==history || session!==currentSession()) return;
+      await Promise.all(months.slice(start,start+3).map(async key=>{
+        try {
+          const {data,error}=await client.rpc('bolso_finance_period',{p_month:key});
+          if (!error && Array.isArray(data?.rows)) {
+            batch.rows.set(key,data.rows.filter(row=>row.account==='Cartão' && row.accountRef && !row.absent && row.date?.slice(0,7)===key));
+          }
+        } catch { /* Missing months can be retried with the next preview. */ }
+      }));
+    }
+    if (batch!==history || session!==currentSession()) return;
+    batch.loading=false;
+    historyStatus.textContent=months.some(key=>!batch.rows.has(key)) ? 'Parte do histórico está indisponível. A estimativa usa as parcelas já recebidas.' : '';
+    renderBills();
+  }
   function renderBills(){
     const periods=new Set([localDate().slice(0,7)]);
-    for(const row of cardMovements(snapshot))if(row.account==='Cartão')periods.add(row.billPeriod || row.date.slice(0,7));
+    const cardRows=cardMovements(snapshot);
+    const data=snapshot && history && history.month===snapshot.to?.slice(0,7)
+      ? {...snapshot,cardRows:[...cardRows,...Array.from(history.rows.values()).flat().filter(row=>row.date<snapshot.from)]} : snapshot;
+    for(const row of cardMovements(data))if(row.account==='Cartão')periods.add(row.billPeriod || row.date.slice(0,7));
     for(const bill of snapshot?.bills || [])periods.add(bill.dueDate.slice(0,7));
     if(selectedPeriod)periods.add(selectedPeriod);
     invoiceMonth.replaceChildren(new Option('Ciclos atuais',''));
@@ -58,7 +95,7 @@ export function setupBankPreview(client,currentSession) {
     }
     invoiceMonth.value=selectedPeriod;
     const card=snapshot?.accounts?.find(a=>a.ref===account.value && a.type==='CREDIT');
-    renderCredit(snapshot,institution.value,card?.ref||'',selectedPeriod,localDate().slice(0,7));
+    renderCredit(data,institution.value,card?.ref||'',selectedPeriod,localDate().slice(0,7));
   }
   invoiceMonth.addEventListener('change',()=>{selectedPeriod=invoiceMonth.value;renderBills();});
   function pane(name){
@@ -73,6 +110,7 @@ export function setupBankPreview(client,currentSession) {
   for(const field of [filter,institution,account,kind,search])field.addEventListener(field===search?'input':'change',()=>{if(field===institution || field===kind)populateAccounts();shown=30;visibleDays=7;render();renderBills();});
   more.addEventListener('click',()=>{shown+=30;visibleDays+=7;render();});
   function clear(){
+    history=null;currentPage='';historyStatus.textContent='';
     selectedPeriod='';
     controller?.abort();snapshot=null;attempted=null;lastAttempt=0;archived=null;kind.value='';populateAccounts();wallet(null,'');shown=30;filter.value='';institution.value='';search.value='';
     list.replaceChildren();status.textContent='';results.hidden=true;loading=false;
@@ -99,7 +137,7 @@ export function setupBankPreview(client,currentSession) {
         throw Error(messages[payload?.error]||'Prévia indisponível. Confira a conexão e a publicação da função bank-preview.');
       }
       if(currentSession()!==session)return;
-      snapshot=data;wallet(data);populateAccounts();shown=30;visibleDays=7;render();renderBills();results.hidden=false;
+      snapshot=data;void loadInstallmentHistory();wallet(data);populateAccounts();shown=30;visibleDays=7;render();renderBills();results.hidden=false;
       status.textContent=date(data.from)+' a '+date(data.to)+' · '+data.movements.length+' movimentações · Consulta em '+new Date(data.fetchedAt).toLocaleString('pt-BR');
       if(data.version!==2)status.textContent+=' · Atualize a função bank-preview para guardar o histórico e consultar faturas.';
       if(data.version===2 && archived!==data.fetchedAt){
@@ -112,6 +150,7 @@ export function setupBankPreview(client,currentSession) {
     finally{if(currentSession()===session)loading=false;}
   }
   document.addEventListener('finance-view',({detail})=>{
+    currentPage=detail.page;void loadInstallmentHistory();
     const session=currentSession();
     if(session!==null && ['overview','banks'].includes(detail.page))autoRefresh();
   });

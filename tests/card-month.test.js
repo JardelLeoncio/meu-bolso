@@ -99,3 +99,29 @@ test('Duas compras do mesmo estabelecimento são reconciliadas individualmente',
  assert.deepEqual(open.expected.map(row=>row.amount),[45]);
  assert.equal(open.estimate,135);
 });
+
+test('A última parcela aparece com base no histórico mesmo sem compra no ciclo seguinte',()=>{
+ const purchase=(ref,period,installment,amount)=>({...base,ref,date:period+'-08',billPeriod:period,installment,amount,description:'Loja de teste'});
+ const fourth=purchase('a','2026-10','4/6',30);
+ const fifth=purchase('b','2026-11','5/6',30.01);
+ const last=purchase('c','2026-12','6/6',30.02);
+ const invoice=(rows,month='2026-12')=>invoicesFor(card,[],rows,month).open;
+ for(const rows of [[fifth],[fourth],[fourth,fifth],[fifth,fourth,fifth]]) {
+   const prediction=invoice(rows);
+   assert.deepEqual(prediction.expected.map(row=>row.installment),['6/6']);
+   assert.equal(prediction.estimate,rows.includes(fifth)?30.01:30);
+   assert.equal(prediction.expected[0].sourceCycle,rows.includes(fifth)?'2026-11':'2026-10');
+   assert.equal(invoice(rows,'2027-01'),null);
+   const confirmed=invoice([...rows,last]);
+   assert.equal(confirmed.amount,30.02);
+   assert.deepEqual(confirmed.expected,[]);
+ }
+});
+test('Uma compra registrada em outubro pode servir de base na fatura fechada de novembro',()=>{
+ const bill={ref:'nov',cardRef:'card',dueDate:'2026-11-08',currency:'BRL',amount:180};
+ const prior={...base,date:'2026-10-15',billPeriod:undefined,billRef:'nov',description:'Loja',installment:'5/6'};
+ const {open}=invoicesFor(card,[bill],[prior],'2026-12');
+ assert.equal(open.expected[0].sourceCycle,'2026-11');
+ assert.equal(open.expected[0].installment,'6/6');
+ assert.equal(invoicesFor(card,[bill],[prior],'2027-01').open,null);
+});

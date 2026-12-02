@@ -110,22 +110,29 @@ function matchCharge(pool, candidate) {
   return true;
 }
 
-function projectedParts(rows, offset) {
-  const result = [];
-  for (const row of rows) {
-    const part = installmentOf(row);
-    if (!part || !merchant(row) || row.direction !== 'Saída') continue;
-    const number = part.number + offset;
-    if (number < 1 || number > part.count) continue;
-    result.push({...row, installment:number + '/' + part.count});
-  }
-  return result;
+function monthNumber(period) {
+  const [year,month] = period.split('-').map(Number);
+  return year * 12 + month - 1;
 }
 
-function remainingInstallments(previous, current, following) {
-  const before = projectedParts(previous,1), after = projectedParts(following,-1);
-  const unmatchedBefore = [...before];
-  const candidates = [...before,...after.filter(row => !matchCharge(unmatchedBefore,row))];
+function remainingInstallments(observations, current, period) {
+  const target = monthNumber(period);
+  const candidates = [];
+  // Prefer the nearest cycle; at equal distance prefer the previous invoice.
+  const cycles = [...observations.keys()].sort((a,b) =>
+    Math.abs(target-monthNumber(a)) - Math.abs(target-monthNumber(b)) || a.localeCompare(b));
+  for (const cycle of cycles) {
+    const offset = target - monthNumber(cycle);
+    const unmatched = [...candidates];
+    for (const row of observations.get(cycle)) {
+      const part = installmentOf(row);
+      const number = part.number + offset;
+      if (number < 1 || number > part.count) continue;
+      const projection = {...row, installment:number + '/' + part.count,
+        sourceCycle:cycle, sourceInstallment:part.number + '/' + part.count};
+      if (!matchCharge(unmatched,projection)) candidates.push(projection);
+    }
+  }
   const actual = current.filter(row => row.direction === 'Saída');
   return candidates.filter(row => !matchCharge(actual,row));
 }
@@ -145,7 +152,7 @@ export function invoicesFor(card, bills, movements, period) {
   } : null;
   const open = {bills:[], amount:0, items:[], inferred:false};
   const seen = new Set();
-  const priorItems = [], followingItems = [];
+  const observations = new Map();
   const nextMonth = shiftPeriod(period,1);
   const previousMonth = shiftPeriod(period,-1);
   const closedMonths = new Set([...ownBills.values()].map(bill => bill.dueDate.slice(0,7)));
@@ -159,8 +166,10 @@ export function invoicesFor(card, bills, movements, period) {
     const inferred = !linked && !row.billPeriod;
     let month = linked ? linked.dueDate.slice(0,7) : row.billPeriod || row.date?.slice(0,7);
     if (inferred && row.pending && month && closedMonths.has(month)) month = shiftPeriod(month,1);
-    if (month === previousMonth) priorItems.push(row);
-    if (month === nextMonth) followingItems.push(row);
+    if (month && month !== period && month <= nextMonth && row.direction === 'Saída' && installmentOf(row) && merchant(row)) {
+      if (!observations.has(month)) observations.set(month,[]);
+      observations.get(month).push(row);
+    }
     if (month !== period) continue;
 
     const target = linked || (inferred && closed && !row.pending) ? closed : open;
@@ -172,7 +181,7 @@ export function invoicesFor(card, bills, movements, period) {
   for (const invoice of [closed,open]) {
     invoice?.items.sort((a,b) => b.date.localeCompare(a.date));
   }
-  open.expected = closed ? [] : remainingInstallments(priorItems,open.items,followingItems);
+  open.expected = closed ? [] : remainingInstallments(observations,open.items,period);
   if (open.expected.length) {
     const projectedCents = open.expected.reduce((sum,row) => sum + Math.round(row.amount*100),0);
     open.estimate = (Math.round(open.amount*100) + projectedCents) / 100;
@@ -259,8 +268,12 @@ export function setupCredit(format) {
       expected.replaceChildren();
       if (invoice.expected?.length) {
         expected.append(element('strong','','Parcelas a confirmar'));
-        expected.append(element('p','','Lançamentos recebidos: ' + format(invoice.amount ?? 0,card.currency) + '. A estimativa inclui as parcelas abaixo, identificadas nos ciclos vizinhos.'));
-        for (const part of invoice.expected) expected.append(element('p','',part.description + ' · Parcela ' + part.installment + ' · ' + format(part.amount,card.currency) + ' · ' + categories[categoryFor(part)]));
+        expected.append(element('p','','Lançamentos recebidos: ' + format(invoice.amount ?? 0,card.currency) + '. A estimativa inclui as parcelas abaixo, identificadas no histórico de parcelas.'));
+        for (const part of invoice.expected) {
+          const [year,month] = part.sourceCycle.split('-');
+          const source = 'Base: parcela ' + part.sourceInstallment + ' de ' + month + '/' + year;
+          expected.append(element('p','',part.description + ' · Parcela ' + part.installment + ' · ' + format(part.amount,card.currency) + ' · ' + categories[categoryFor(part)] + ' · ' + source));
+        }
       }
     }
     overview.hidden = true;
