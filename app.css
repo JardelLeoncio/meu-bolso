@@ -335,5 +335,3 @@ button.analysis-row:hover{color:var(--mint)}.analytics-head .btn{margin-top:14px
 .invoice-heading {justify-content:flex-end;margin:10px 0 4px}
 .expense-search {display:flex;align-items:center;gap:12px;color:var(--sub);margin:12px 0;font-size:13px}
 .expense-search input {min-width:0;flex:1;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:var(--white);color:var(--ink)}
-#invoice-expected:not(:empty) {margin:15px 0;padding:12px;background:var(--soft);border-radius:12px}
-#invoice-expected p {margin:5px 0;color:var(--sub);font-size:13px}

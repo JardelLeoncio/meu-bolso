@@ -3,7 +3,13 @@ import {categories,categoryFor} from './finance.js';
 export function movementRow(row,amount,confirmedLabel='') {
   const li=document.createElement('li'),name=document.createElement('strong'),detail=document.createElement('small'),value=document.createElement('span');
   name.textContent=row.description;
-  detail.textContent=[row.date.split('-').reverse().join('/'),row.bank,row.cardName||row.account,categories[categoryFor(row)],row.installment?'Parcela '+row.installment:'',row.pending?'Aguardando confirmação do banco':confirmedLabel].filter(Boolean).join(' · ');
+  const estimated = Boolean(row.sourceCycle && row.sourceInstallment);
+  const date = estimated ? '' : row.date.split('-').reverse().join('/');
+  const status = estimated
+    ? 'Base: parcela ' + row.sourceInstallment + ' de ' + row.sourceCycle.split('-').reverse().join('/')
+    : row.pending ? 'Aguardando confirmação do banco' : confirmedLabel;
+  const installment = row.installment ? 'Parcela ' + row.installment + (estimated ? ' · Estimada' : '') : '';
+  detail.textContent=[installment,date,row.bank,row.cardName||row.account,categories[categoryFor(row)],status].filter(Boolean).join(' · ');
   li.className=row.direction==='Entrada'?'movement-in':row.direction==='Saída'?'movement-out':'';
   value.textContent=(row.direction==='Entrada'?'+ ':row.direction==='Saída'?'− ':'')+amount(row.amount,row.currency);
   value.setAttribute('aria-label',row.direction+' '+amount(row.amount,row.currency));

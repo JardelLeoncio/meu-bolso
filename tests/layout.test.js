@@ -135,7 +135,7 @@ test('Interface: abertura, temas persistentes, responsividade e navegação por 
   const itau=open.getByRole('button',{name:/Itaú/});
   await itau.filter({hasText:'17,00'}).waitFor();
   await itau.click();
-  assert.equal(await page.locator('#invoice-expected').innerText(),'');
+  assert.doesNotMatch(await page.locator('#invoice-line-items').innerText(),/Estimada/);
   await back.click();
   assert.doesNotMatch(await open.innerText(),/38,00|27,00/);
   await open.getByRole('button',{name:/Mercado Pago/}).filter({hasText:'100,50'}).waitFor();
@@ -152,7 +152,11 @@ test('Interface: abertura, temas persistentes, responsividade e navegação por 
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
   }
   await mercado.click();
-  assert.match(await page.locator('#invoice-expected').innerText(),/Parcela 6\/6.*Base: parcela 5\/6/);
+  const projected=page.locator('#invoice-line-items li').filter({hasText:'Compra antiga fictícia'});
+  assert.equal(await projected.count(),1);
+  assert.match(await projected.innerText(),/Parcela 6\/6 · Estimada.*Base: parcela 5\/6/);
+  assert.match(await projected.innerText(),/15,00/);
+  assert.match(await page.locator('#invoice-card-note').innerText(),/recebidos:.*85,50/);
   assert.match(await page.locator('#invoice-line-items').innerText(),/Supermercado fictício/);
   assert.doesNotMatch(await page.locator('#invoice-line-items').innerText(),/Farmácia fictícia/);
   assert.equal(await open.isVisible(),false);
@@ -209,6 +213,8 @@ test('Interface: abertura, temas persistentes, responsividade e navegação por 
   assert.equal(bankWrites,2);
   await back.click();
   openBalance=null;
+  cycleRows.push({...previewRows[1],ref:'6'.repeat(64),billPeriod:monthKey(1),installment:'6/6',
+    amount:15,description:'Compra antiga fictícia'});
   previewRows[1].billPeriod=monthKey(1);
   const refreshed=page.waitForResponse(r=>r.url().includes('/functions/v1/bank-preview'));
   await page.evaluate(()=>{const now=Date.now;Date.now=()=>now()+310000;window.dispatchEvent(new Event('focus'));});
@@ -217,6 +223,10 @@ test('Interface: abertura, temas persistentes, responsividade e navegação por 
   assert.equal(await closed.isVisible(),false);
   await page.waitForFunction(()=>document.querySelector('#bank-status').textContent.includes('Consulta em'));
   assert.match(await page.locator('#bank-movements').textContent(),/Supermercado/);
+  await mercado.click();
+  assert.equal(await projected.count(),1);
+  assert.match(await projected.innerText(),/Parcela 6\/6/);
+  assert.doesNotMatch(await projected.innerText(),/Estimada|Base: parcela/);
 
   await page.evaluate(()=>window.dispatchEvent(new StorageEvent('storage',{key:'meu-bolso-auth',newValue:null})));
   assert.equal(await page.locator('#bank-movements').textContent(),'');

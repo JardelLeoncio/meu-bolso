@@ -1,5 +1,5 @@
 import {movementRow} from './movement-row.js';
-import {categories,categoryFor} from './finance.js';
+import {categoryFor} from './finance.js';
 const el=id=>document.getElementById(id);
 const brl=n=>new Intl.NumberFormat('pt-BR',{style:'currency',currency:'BRL'}).format(n);
 const valid=Number.isFinite;
@@ -246,7 +246,6 @@ export function setupCredit(format) {
     overview.hidden = false;
     el('invoice-line-items').replaceChildren();
     el('invoice-link').replaceChildren();
-    el('invoice-expected').replaceChildren();
     el('invoice-card-title').textContent = '';
     el('invoice-card-value').textContent = '';
     el('invoice-card-status').textContent = '';
@@ -262,23 +261,14 @@ export function setupCredit(format) {
       el('invoice-card-title').textContent = card.bank + ' · ' + card.name;
       el('invoice-card-value').textContent = value;
       el('invoice-card-status').textContent = group === 'open' ? 'Fatura em andamento' : 'Fatura fechada';
-      el('invoice-card-note').textContent = [note, invoice.inferred ? 'Alguns lançamentos foram agrupados pela data.' : ''].filter(Boolean).join(' · ');
+      const received = invoice.expected?.length ? 'Lançamentos recebidos: ' + format(invoice.amount ?? 0,card.currency) : '';
+      el('invoice-card-note').textContent = [note, received, invoice.inferred ? 'Alguns lançamentos foram agrupados pela data.' : ''].filter(Boolean).join(' · ');
       const link = el('invoice-link');
       link.replaceChildren();
       for (const bill of invoice.bills) billControl(link,bill,card);
-      el('invoice-line-items').replaceChildren(...invoice.items.map(row => movementRow(row,format,'Confirmado')));
-      el('invoice-no-items').hidden = invoice.items.length > 0;
-      const expected = el('invoice-expected');
-      expected.replaceChildren();
-      if (invoice.expected?.length) {
-        expected.append(element('strong','','Parcelas a confirmar'));
-        expected.append(element('p','','Lançamentos recebidos: ' + format(invoice.amount ?? 0,card.currency) + '. A estimativa inclui as parcelas abaixo, identificadas na fatura anterior ou na seguinte.'));
-        for (const part of invoice.expected) {
-          const [year,month] = part.sourceCycle.split('-');
-          const source = 'Base: parcela ' + part.sourceInstallment + ' de ' + month + '/' + year;
-          expected.append(element('p','',part.description + ' · Parcela ' + part.installment + ' · ' + format(part.amount,card.currency) + ' · ' + categories[categoryFor(part)] + ' · ' + source));
-        }
-      }
+      const items = [...(invoice.expected || []), ...invoice.items];
+      el('invoice-line-items').replaceChildren(...items.map(row => movementRow(row,format,'Confirmado')));
+      el('invoice-no-items').hidden = items.length > 0;
     }
     overview.hidden = true;
     detail.hidden = false;
