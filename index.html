@@ -86,7 +86,35 @@
     <label>Movimento<select id="bank-filter"><option value="">Todos</option><option>Entrada</option><option>Saída</option><option>A conferir</option></select></label>
     <label>Pesquisar<input type="search" id="bank-search" placeholder="Nome ou categoria"></label></div></details><ul id="bank-movements" class="movement-list"></ul><button type="button" id="bank-more" class="btn ghost">Ver mais</button>
     </div>
-  </section><section class="panel" id="invoice-pane" hidden><div class="invoice-heading"><h3>Fatura do mês</h3><label class="bank-select">Mês da fatura<select id="invoice-month"></select></label></div><div id="finance-bills"></div></section><section class="panel" id="limits-pane" hidden=""><h3>Limites dos cartões</h3><div id="limits-list"></div></section>
+  </section><section id="invoice-pane" aria-label="Fatura do mês" hidden>
+    <div id="invoice-summary">
+      <div class="invoice-heading"><label class="bank-select" for="invoice-month">Mês da fatura</label><select id="invoice-month"></select></div>
+      <div id="finance-bills">
+        <section class="invoice-summary-card invoice-summary-open" aria-labelledby="invoice-open-title" hidden>
+          <header><span class="invoice-heading-icon" aria-hidden="true">◷</span><div><h3 id="invoice-open-title">Faturas em andamento</h3><p>Valores parciais do mês</p></div></header>
+          <div class="invoice-rows" id="invoice-open"></div>
+        </section>
+        <section class="invoice-summary-card" aria-labelledby="invoice-closed-title" hidden>
+          <header><span class="invoice-heading-icon" aria-hidden="true">✓</span><h3 id="invoice-closed-title">Faturas fechadas</h3></header>
+          <div class="invoice-rows" id="invoice-closed"></div>
+        </section>
+      </div>
+      <div id="invoice-status" role="status"></div>
+    </div>
+    <div id="invoice-detail" hidden>
+      <button type="button" id="invoice-back"><span aria-hidden="true">←</span> Voltar às faturas</button>
+      <section class="invoice-detail-hero" aria-labelledby="invoice-card-title">
+        <p id="invoice-card-status"></p><h3 id="invoice-card-title"></h3>
+        <strong id="invoice-card-value"></strong><p id="invoice-card-note"></p>
+      </section>
+      <section class="panel invoice-expenses" aria-labelledby="invoice-items-title">
+        <h3 id="invoice-items-title">Lançamentos</h3>
+        <ul id="invoice-line-items" class="movement-list"></ul>
+        <p id="invoice-no-items" class="tiny-note" hidden>Nenhum lançamento informado para esta fatura.</p>
+        <div id="invoice-link"></div>
+      </section>
+    </div>
+  </section><section class="panel" id="limits-pane" hidden=""><h3>Limites dos cartões</h3><div id="limits-list"></div></section>
 </section>
       <section class="page" id="expenses"><div class="expense-toolbar"><div><span class="label-mini">Total em aberto</span><strong id="expense-open-total"></strong></div><button id="add-button" class="btn">＋ Lançamento</button></div><div class="blue-segments expense-filters" aria-label="Filtrar despesas"><button data-expense-filter="0" aria-pressed="true">Todos</button><button data-expense-filter="1" aria-pressed="false">A pagar</button><button data-expense-filter="2" aria-pressed="false">Pagas</button><button data-expense-filter="3" aria-pressed="false">Fixas</button><button data-expense-filter="4" aria-pressed="false">Variáveis</button></div><div id="expense-groups"></div><div class="actions"><label class="bank-select">Despesas para copiar<select id="copy-expense-type"><option value="all">Fixas e variáveis</option><option value="fixed">Somente fixas</option><option value="variable">Somente variáveis</option></select></label><button class="btn secondary" id="copy-fixed-expenses">Copiar do mês anterior</button></div><div class="hint">Toque no quadradinho para alternar entre <strong>pago</strong> e <strong>pendente</strong>. Use o lápis para corrigir valor, categoria ou nome.</div></section>
 

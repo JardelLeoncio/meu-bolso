@@ -1,6 +1,6 @@
 import {movementRow} from './movement-row.js';
 import {localDate} from './dates.js';
-import {setupWallet,renderCredit,cardMovements} from './bank-overview.js';
+import {setupWallet,setupCredit,cardMovements} from './bank-overview.js';
 import {categories,categoryFor} from './finance.js';
 import {setupFinanceReport} from './finance-report.js';
 
@@ -44,6 +44,7 @@ export function setupBankPreview(client,currentSession) {
     more.hidden=shown>=rows.length && !available.some(row=>row.date<cutoff);
   }
   const invoiceMonth=el('invoice-month');
+  const renderCredit=setupCredit(amount);
   let selectedPeriod=localDate().slice(0,7);
   function renderBills(){
     const periods=new Set([localDate().slice(0,7),selectedPeriod]);
@@ -56,7 +57,7 @@ export function setupBankPreview(client,currentSession) {
     }
     invoiceMonth.value=selectedPeriod;
     const card=snapshot?.accounts?.find(a=>a.ref===account.value && a.type==='CREDIT');
-    renderCredit(snapshot,institution.value,card?.ref||'',amount,selectedPeriod);
+    renderCredit(snapshot,institution.value,card?.ref||'',selectedPeriod);
   }
   invoiceMonth.addEventListener('change',()=>{selectedPeriod=invoiceMonth.value;renderBills();});
   function pane(name){

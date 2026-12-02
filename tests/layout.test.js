@@ -35,6 +35,10 @@ test('Interface: abertura, temas persistentes, responsividade e navegação por 
     {ref:'a'.repeat(64),bank:'Itaú',account:'Conta',date:date(d.getDate()),description:'Depósito fictício',direction:'Entrada',currency:'BRL',amount:2500,pending:false},
     {ref:'b'.repeat(64),accountRef:'card',billPeriod:monthKey(1),bank:'Mercado Pago',account:'Cartão',date:date(d.getDate()),description:'Supermercado fictício',direction:'Saída',currency:'BRL',amount:85.5,pending:false},
   ];
+  const cycleRows=[
+    {...previewRows[1],ref:'e'.repeat(64),billPeriod:monthKey(),description:'Livraria fictícia',amount:38},
+    {...previewRows[1],ref:'f'.repeat(64),bank:'Itaú',accountRef:'itau-card',description:'Farmácia fictícia',amount:27},
+  ];
   let release;const gate=new Promise(r=>release=r);let first=true;let writes=0,bankWrites=0;
   await context.route('https://ohfqsuqjhkmlooqvifvf.supabase.co/**',async route=>{
    const path=new URL(route.request().url()).pathname;let body={};
@@ -50,7 +54,7 @@ test('Interface: abertura, temas persistentes, responsividade e navegação por 
      Object.assign(doc,changed);bankWrites++;body=bankWrites+1;
    }
    else if(path.endsWith('/rpc/bolso_read')){if(first){first=false;await gate;}body={document:doc,revision:1};}
-   else if(path.endsWith('/functions/v1/bank-preview'))body={version:2,accounts:[{ref:'bank',bank:'Itaú',type:'BANK',currency:'BRL',balance:3200,savings:null,name:'Conta'}, {ref:'mp',bank:'Mercado Pago',type:'BANK',currency:'BRL',balance:2050,savings:1250,name:'Conta'}, {ref:'card',bank:'Mercado Pago',type:'CREDIT',currency:'BRL',name:'Cartão de teste',openBalance,limit:4000,available:2800}],from:date(1),to:date(30),fetchedAt:new Date().toISOString(),movements:previewRows,bills:[{ref:'d'.repeat(64),bank:'Mercado Pago',cardName:'Cartão de teste',cardRef:'card',dueDate:date(12),amount:400,currency:'BRL'}],billNotes:[]};
+   else if(path.endsWith('/functions/v1/bank-preview'))body={version:2,accounts:[{ref:'bank',bank:'Itaú',type:'BANK',currency:'BRL',balance:3200,savings:null,name:'Conta'}, {ref:'mp',bank:'Mercado Pago',type:'BANK',currency:'BRL',balance:2050,savings:1250,name:'Conta'}, {ref:'card',bank:'Mercado Pago',type:'CREDIT',currency:'BRL',name:'Cartão de teste',openBalance,limit:4000,available:2800},{ref:'itau-card',bank:'Itaú',type:'CREDIT',currency:'BRL',name:'Visa de teste',limit:1900,available:1450}],cycleRows,from:date(1),to:date(30),fetchedAt:new Date().toISOString(),movements:previewRows,bills:[{ref:'d'.repeat(64),bank:'Mercado Pago',cardName:'Cartão de teste',cardRef:'card',dueDate:date(12),amount:400,currency:'BRL'}],billNotes:[]};
    else{writes++;throw Error('Unexpected mutation/API in layout test: '+path);}
    await route.fulfill({contentType:'application/json',body:JSON.stringify(body)});
   });
@@ -106,17 +110,37 @@ test('Interface: abertura, temas persistentes, responsividade e navegação por 
   assert.match(await page.locator('#limits-list').innerText(),/2.800,00/);
   await page.locator('[data-bank-view=invoice]').click();
   assert.equal(await page.locator('[data-bank-view]').count(),3);
-  assert.match(await page.locator('#finance-bills .plastic-card > strong').innerText(),/400,00/);
-  await page.getByLabel('Mês da fatura').selectOption(monthKey(1));
-  assert.match(await page.locator('#finance-bills .movement-list').innerText(),/85,50/);
-  assert.match(await page.locator('#finance-bills .plastic-card > strong').innerText(),/85,50/);
+  const closed=page.getByRole('region',{name:'Faturas fechadas'});
+  const open=page.getByRole('region',{name:'Faturas em andamento'});
+  const back=page.getByRole('button',{name:'Voltar às faturas'});
+  const invoiceMonth=page.getByLabel('Mês da fatura');
+  assert.match(await closed.innerText(),/400,00/);
+  assert.match(await open.innerText(),/38,00/);
+  assert.equal(await page.locator('#invoice-detail').isVisible(),false);
+  await invoiceMonth.selectOption(monthKey(1));
+  assert.equal(await closed.isVisible(),false);
+  assert.equal(await open.getByRole('button').count(),2);
+  const mercado=open.getByRole('button',{name:/Mercado Pago/});
+  assert.match(await mercado.innerText(),/85,50/);
   await shot('invoice-month-mobile');
+  for(const width of [320,390]){
+    await page.setViewportSize({width,height:844});
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+  }
+  await mercado.click();
+  assert.match(await page.locator('#invoice-line-items').innerText(),/Supermercado fictício/);
+  assert.doesNotMatch(await page.locator('#invoice-line-items').innerText(),/Farmácia fictícia/);
+  assert.equal(await open.isVisible(),false);
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
-  await page.getByLabel('Mês da fatura').selectOption(monthKey());
-  await page.locator('[data-bank-view="statement"]').click();await page.locator('[data-bank="Itaú"]').click();assert.equal(await page.locator('#finance-bills article').count(),0);
-  await page.locator('[data-bank=""]').click();
+  await back.click();
+  assert.equal(await mercado.evaluate(row=>row===document.activeElement),true);
+  await invoiceMonth.selectOption(monthKey());
+  assert.equal(await closed.isVisible(),true);
   await shot('finance-bills-mobile');
   await page.locator('[data-bank-view="statement"]').click();
+  await page.locator('[data-bank="Itaú"]').click();
+  assert.equal(await page.locator('#finance-bills button').count(),0);
+  await page.locator('[data-bank=""]').click();
   assert.equal(archived,true);assert.equal(await page.locator('#finance-save, #bank-load, #wallet-refresh').count(),0);assert.equal(await page.locator('#overview .manual-report').count(),1);assert.equal(await page.locator('#expenses .manual-report').count(),0);
   await page.locator('[data-page="overview"]').click();await page.locator('#analysis-detail > summary').click();
   const category=page.getByRole('combobox',{name:'Categoria de Depósito fictício'});
@@ -137,9 +161,10 @@ test('Interface: abertura, temas persistentes, responsividade e navegação por 
   await page.setViewportSize({width:1366,height:1000});await shot('finance-home-desktop');
   await page.locator('[data-page="banks"]').click();
   await page.locator('[data-bank-view=invoice]').click();
-  await page.locator('#finance-bills summary').filter({hasText:'Vincular em Despesas'}).click();
+  await closed.getByRole('button',{name:/Mercado Pago/}).click();
+  await page.getByText('Vincular em Despesas',{exact:true}).click();
   await page.getByRole('combobox',{name:'Lançamento para esta fatura'}).selectOption('!new');
-  await page.locator('#finance-bills button').filter({hasText:'Confirmar'}).click();
+  await page.locator('#invoice-link').getByRole('button',{name:'Confirmar'}).click();
   await page.waitForFunction(()=>document.querySelector('#sync-status').textContent==='Sincronizado');
   assert.equal(bankWrites,1);
   await page.locator('[data-page="expenses"]').click();await page.locator('[data-expense-filter="1"]').click();
@@ -154,15 +179,18 @@ test('Interface: abertura, temas persistentes, responsividade e navegação por 
   await page.reload();await page.locator('.app-shell').waitFor({state:'visible'});
   await page.locator('[data-page="banks"]').click();
   await page.locator('[data-bank-view=invoice]').click();
+  await closed.getByRole('button',{name:/Mercado Pago/}).click();
   await page.getByText('Vinculada em Despesas',{exact:true}).waitFor({state:'visible'});
-  assert.equal(await page.locator('#finance-bills select').count(),0);
+  assert.equal(await page.locator('#invoice-link select').count(),0);
   assert.equal(bankWrites,2);
+  await back.click();
   openBalance=null;
   previewRows[1].billPeriod=monthKey(1);
   const refreshed=page.waitForResponse(r=>r.url().includes('/functions/v1/bank-preview'));
   await page.evaluate(()=>{const now=Date.now;Date.now=()=>now()+310000;window.dispatchEvent(new Event('focus'));});
-  await refreshed;await page.getByLabel('Mês da fatura').selectOption(monthKey(1));await page.getByText(/Parcial dos lançamentos/).waitFor();
-  assert.match(await page.locator('#finance-bills .plastic-card > strong').innerText(),/85,50/);
+  await refreshed;await invoiceMonth.selectOption(monthKey(1));
+  assert.match(await mercado.innerText(),/85,50/);
+  assert.equal(await closed.isVisible(),false);
   await page.waitForFunction(()=>document.querySelector('#bank-status').textContent.includes('Consulta em'));
   assert.match(await page.locator('#bank-movements').textContent(),/Supermercado/);
 

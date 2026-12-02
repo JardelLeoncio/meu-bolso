@@ -66,66 +66,178 @@ function billControl(tile,bill,card) {
   action.append(select,button,feedback);tile.append(action);
 }
 
-// A bill ID takes precedence over the forecast. Transaction date is only a fallback.
-export function invoiceFor(card, bills, movements, period) {
-  const ownBills = bills.filter(b => b.cardRef === card.ref && b.currency === card.currency);
-  const selected = ownBills.filter(b => b.dueDate.slice(0,7) === period);
+// Bank-linked purchases belong to their confirmed invoice. An explicit forecast
+// can identify a separate open cycle for the same card and month.
+export function invoicesFor(card, bills, movements, period) {
+  const ownBills = new Map(bills
+    .filter(bill => bill.cardRef === card.ref && bill.currency === card.currency)
+    .map(bill => [bill.ref, bill]));
+  const selected = [...ownBills.values()].filter(bill => bill.dueDate.slice(0,7) === period);
+  const closed = selected.length ? {
+    bills:selected,
+    amount:selected.reduce((sum,bill) => sum + Math.round(bill.amount * 100),0) / 100,
+    items:[],
+    inferred:false
+  } : null;
+  const open = {bills:[], amount:0, items:[], inferred:false};
   const seen = new Set();
-  let inferred = false;
-  const items = movements.filter(row => {
-    if (row.accountRef !== card.ref || row.currency !== card.currency || !valid(row.amount) || categoryFor(row) === 'bill') return false;
-    if (!['Entrada','Saída'].includes(row.direction)) return false;
-    if (row.ref && seen.has(row.ref)) return false;
+  for (const row of movements) {
+    if (row.accountRef !== card.ref || row.currency !== card.currency || !valid(row.amount) || categoryFor(row) === 'bill') continue;
+    if (!['Entrada','Saída'].includes(row.direction) || (row.ref && seen.has(row.ref))) continue;
     if (row.ref) seen.add(row.ref);
-    const linked = row.billRef && ownBills.find(b => b.ref === row.billRef);
-    // An unresolved bill link cannot safely be assigned to another invoice.
-    if (row.billRef && !linked) return false;
+
+    const linked = row.billRef && ownBills.get(row.billRef);
+    if (row.billRef && !linked) continue;
+    const inferred = !linked && !row.billPeriod;
     const month = linked ? linked.dueDate.slice(0,7) : row.billPeriod || row.date?.slice(0,7);
-    if (month !== period) return false;
-    if (!linked && !row.billPeriod) inferred = true;
-    return true;
-  }).sort((a,b) => b.date.localeCompare(a.date));
-  const subtotal = items.reduce((sum,row) => sum + Math.round(row.amount*100)*(row.direction === 'Entrada' ? -1 : 1),0)/100;
-  return {items, bills:selected, inferred, amount:selected.length ? selected.reduce((n,b)=>n+Math.round(b.amount*100),0)/100 : items.length ? subtotal : null,
-    estimated:!selected.length};
+    if (month !== period) continue;
+
+    const target = linked || (inferred && closed) ? closed : open;
+    target.items.push(row);
+    target.inferred ||= inferred;
+    if (target === open) open.amount += Math.round(row.amount * 100) * (row.direction === 'Entrada' ? -1 : 1);
+  }
+  open.amount /= 100;
+  for (const invoice of [closed,open]) {
+    invoice?.items.sort((a,b) => b.date.localeCompare(a.date));
+  }
+  return {closed, open:open.items.length ? open : null};
 }
 
 export function cardMovements(snapshot) {
   return snapshot?.cardRows || [...(snapshot?.earlierCardRows || []),...(snapshot?.movements || []),...(snapshot?.cycleRows || [])];
 }
 
-export function renderCredit(snapshot, bank, accountRef, format, period) {
-  const bills=el('finance-bills'),limits=el('limits-list');
-  bills.replaceChildren();limits.replaceChildren();
-  if(!snapshot){bills.textContent=limits.textContent='Aguardando a consulta bancária.';return;}
-  const accounts=(snapshot.accounts || []).filter(a=>a.type==='CREDIT' && (!bank || a.bank===bank) && (!accountRef || a.ref===accountRef));
-  for(const card of accounts){
-    const current=invoiceFor(card,snapshot.bills || [],cardMovements(snapshot),period);
-    const group=document.createElement('article');group.className='invoice-group';
-    const tile=document.createElement('div');tile.className='plastic-card'+(card.bank==='Mercado Pago'?' mp':'');
-    const name=document.createElement('b'),label=document.createElement('small'),value=document.createElement('strong'),note=document.createElement('small');
-    name.textContent=card.bank+' · '+card.name;
-    label.textContent=current.estimated?'Fatura em andamento':'Fatura fechada';
-    value.textContent=valid(current.amount)?format(current.amount,card.currency):'—';
-    note.textContent=current.estimated ? (current.items.length ? 'Parcial dos lançamentos disponíveis' : 'Nenhum lançamento informado para este mês.') : 'Total informado pelo banco';
-    if(current.inferred && current.estimated)note.textContent+=' · Agrupado pela data: o banco não informou o ciclo.';
-    if(current.bills.length)note.textContent+=' · Vencimento '+current.bills.map(b=>b.dueDate.split('-').reverse().join('/')).join(', ');
-    tile.append(name,label,value,note);group.append(tile);
-    for(const bill of current.bills)billControl(group,bill,card);
-    const list=document.createElement('ul');list.className='movement-list';
-    for(const row of current.items)list.append(movementRow(row,format,'Confirmado'));
-    if(current.items.length)group.append(list);
-    bills.append(group);
-    const line=document.createElement('article'),title=document.createElement('b');title.textContent=name.textContent;line.append(title);
-    for(const [field,n] of [['Limite total',card.limit],['Disponível',card.available]]){
-      const p=document.createElement('p');p.textContent=field+' · '+(valid(n)?format(n,card.currency):'Não informado');line.append(p);
+function element(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text) node.textContent = text;
+  return node;
+}
+
+function invoiceNote(invoice, group) {
+  if (group === 'open') return 'Parcial dos lançamentos disponíveis';
+  return 'Vencimento ' + invoice.bills.map(bill => bill.dueDate.split('-').reverse().join('/')).join(', ');
+}
+
+function invoiceRow(card, value, note) {
+  const row = element('button','invoice-row');
+  row.type = 'button';
+  const initials = card.bank === 'Itaú' ? 'IT' : card.bank === 'Mercado Pago' ? 'MP' : card.bank.slice(0,2).toUpperCase();
+  const mark = element('span',initials === 'MP' ? 'invoice-mark invoice-mark-mp' : 'invoice-mark',initials);
+  mark.setAttribute('aria-hidden','true');
+  const identity = element('span','invoice-identity');
+  identity.append(element('strong','',card.bank),element('small','',card.name + ' · ' + note));
+  const arrow = element('span','invoice-arrow','›');
+  arrow.setAttribute('aria-hidden','true');
+  row.append(mark,identity,element('strong','invoice-value',value),arrow);
+  return row;
+}
+
+export function setupCredit(format) {
+  const overview = el('invoice-summary');
+  const detail = el('invoice-detail');
+  const back = el('invoice-back');
+  const limits = el('limits-list');
+  const groups = {open:el('invoice-open'), closed:el('invoice-closed')};
+  let active = null;
+  let rows = new Map();
+  let renderedDetail = '';
+
+  function closeDetail(restoreFocus) {
+    const origin = active && rows.get(active.key);
+    active = null;
+    renderedDetail = '';
+    detail.hidden = true;
+    overview.hidden = false;
+    el('invoice-line-items').replaceChildren();
+    el('invoice-link').replaceChildren();
+    el('invoice-card-title').textContent = '';
+    el('invoice-card-value').textContent = '';
+    el('invoice-card-status').textContent = '';
+    el('invoice-card-note').textContent = '';
+    if (restoreFocus) origin?.focus();
+  }
+
+  function showDetail(entry) {
+    const {card, invoice, group, value, note} = entry;
+    const signature = JSON.stringify([active.key, active.period, card, invoice]);
+    if (signature !== renderedDetail) {
+      renderedDetail = signature;
+      el('invoice-card-title').textContent = card.bank + ' · ' + card.name;
+      el('invoice-card-value').textContent = value;
+      el('invoice-card-status').textContent = group === 'open' ? 'Fatura em andamento' : 'Fatura fechada';
+      el('invoice-card-note').textContent = [note, invoice.inferred ? 'Alguns lançamentos foram agrupados pela data.' : ''].filter(Boolean).join(' · ');
+      const link = el('invoice-link');
+      link.replaceChildren();
+      for (const bill of invoice.bills) billControl(link,bill,card);
+      el('invoice-line-items').replaceChildren(...invoice.items.map(row => movementRow(row,format,'Confirmado')));
+      el('invoice-no-items').hidden = invoice.items.length > 0;
     }
-    limits.append(line);
+    overview.hidden = true;
+    detail.hidden = false;
   }
-  for(const message of snapshot.billNotes || []){
-    if(bank && !message.startsWith(bank+' · '))continue;
-    const note=document.createElement('p');note.className='tiny-note';note.textContent=message;bills.append(note);
-  }
-  if(!bills.childElementCount)bills.textContent='Nenhum cartão nesta seleção.';
-  if(!limits.childElementCount)limits.textContent='Limites não informados nesta consulta.';
+
+  back.addEventListener('click',() => closeDetail(true));
+
+  return (snapshot, bank, accountRef, period) => {
+    const accounts = (snapshot?.accounts || []).filter(card =>
+      card.type === 'CREDIT' && (!bank || card.bank === bank) && (!accountRef || card.ref === accountRef));
+    const movements = cardMovements(snapshot);
+    const byGroup = {open:[], closed:[]};
+    const entries = new Map();
+    rows = new Map();
+    limits.replaceChildren();
+
+    for (const card of accounts) {
+      const invoices = invoicesFor(card,snapshot.bills || [],movements,period);
+      for (const group of ['open','closed']) {
+        const invoice = invoices[group];
+        if (!invoice) continue;
+        const key = group + '/' + card.ref;
+        const value = format(invoice.amount,card.currency);
+        const note = invoiceNote(invoice,group);
+        const entry = {card, invoice, group, value, note};
+        const row = invoiceRow(card,value,note);
+        row.addEventListener('click',() => {
+          active = {key, period};
+          showDetail(entry);
+          back.focus();
+        });
+        entries.set(key,entry);
+        rows.set(key,row);
+        byGroup[group].push(row);
+      }
+
+      const line = element('article');
+      line.append(element('b','',card.bank + ' · ' + card.name));
+      for (const [label,n] of [['Limite total',card.limit],['Disponível',card.available]]) {
+        line.append(element('p','',label + ' · ' + (valid(n) ? format(n,card.currency) : 'Não informado')));
+      }
+      limits.append(line);
+    }
+
+    for (const group of ['open','closed']) {
+      groups[group].replaceChildren(...byGroup[group]);
+      groups[group].closest('section').hidden = byGroup[group].length === 0;
+    }
+    const status = el('invoice-status');
+    status.replaceChildren();
+    if (!entries.size) {
+      const message = !snapshot ? 'Aguardando a consulta bancária.' :
+        accounts.length ? 'Nenhuma fatura informada para este mês.' : 'Nenhum cartão nesta seleção.';
+      status.append(element('p','tiny-note',message));
+    }
+    for (const message of snapshot?.billNotes || []) {
+      if (bank && !message.startsWith(bank + ' · ')) continue;
+      status.append(element('p','tiny-note',message));
+    }
+    if (!limits.childElementCount) {
+      limits.textContent = snapshot ? 'Limites não informados nesta consulta.' : 'Aguardando a consulta bancária.';
+    }
+
+    const current = active?.period === period && entries.get(active.key);
+    if (current) showDetail(current);
+    else closeDetail(false);
+  };
 }
