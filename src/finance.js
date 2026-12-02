@@ -16,6 +16,8 @@ const rules = [
   ['health', /farmacia|drogaria|pharmacy|healthcare/],
   ['education', /education|educacao|mensalidade escolar/],
   ['leisure', /cinema|entertainment|streaming/],
+  ['shopping', /shopping|bookstore|office supplies|electronics|clothing|vestuario|shopee|amazon/],
+  ['services', /utilities|electricity|water bill|internet|telephone|telecom|energia eletrica|agua e esgoto|servicos/],
 ];
 export function optionsFor(row) {
   const allowed = ['review','transfer','bill'];
@@ -30,7 +32,8 @@ export function categoryFor(row) {
   if(/transferencia (entre (minhas )?contas|propria)|transfer - internal/.test(label)) return 'transfer';
   if(row.direction==='Entrada') {
     if(row.account==='Conta' && /salario|folha de pagamento|payroll|salary/.test(label)) return 'salary';
-    if(/reembolso|estorno|refund/.test(label)) return 'refund';
+    if(/reembolso|estorno|refund|devolucao/.test(label)) return 'refund';
+    return 'otherIncome';
   }
   if(row.direction==='Saída') return rules.find(([,regex])=>regex.test(label))?.[0] || 'review';
   return 'review';

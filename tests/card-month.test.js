@@ -1,31 +1,28 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {monthCardActivity} from '../src/bank-overview.js';
-
-test('Gastos mensais incluem o primeiro e o último dia e acompanham a confirmação de uma compra',()=>{
-  const base={account:'Cartão',accountRef:'card',currency:'BRL',direction:'Saída',amount:42,pending:false};
-  const purchase={...base,date:'2026-10-31',amount:19.90,pending:true,billPeriod:'2026-11'};
-  const snapshot={cardFrom:'2026-10-01',from:'2026-10-02',to:'2026-10-31',earlierCardRows:[{...base,date:'2026-10-01'}],movements:[purchase,
-    {...base,date:'2026-10-02',direction:'Entrada',amount:5},
-    {...base,date:'2026-10-15',operation:'PAGAMENTO_FATURA'},
-    {...base,date:'2026-09-30'},{...base,date:'2026-11-01'},{...base,date:'2026-10-30',accountRef:'other'}]};
-  const read=()=>monthCardActivity(snapshot,{ref:'card'},'2026-10-31');
-  assert.equal(read().complete,true);
-  assert.equal(read().rows.length,3);
-  assert.deepEqual(read().totals.get('BRL'),{posted:4200,pending:1990,credits:500});
-  purchase.pending=false;
-  assert.deepEqual(read().totals.get('BRL'),{posted:6190,pending:0,credits:500});
-  delete snapshot.cardFrom;
-  assert.equal(read().complete,false);
+import {invoiceFor} from '../src/bank-overview.js';
+const card={ref:'card',currency:'BRL',openBalance:9000};
+const base={accountRef:'card',date:'2026-12-27',billPeriod:'2026-12',currency:'BRL',direction:'Saída',amount:45};
+test('Fatura separa parcelas futuras, estornos, pagamentos e duplicatas sem usar limite utilizado',()=>{
+ const purchase={...base,ref:'one'};
+ const rows=[purchase,purchase,{...base,ref:'two',installment:'3/10',amount:120},
+ {...base,ref:'credit',direction:'Entrada',amount:5},
+ {...base,operation:'PAGAMENTO_FATURA',amount:400},
+ {...base,billPeriod:'2027-01',amount:120},{...base,accountRef:'other',amount:100}];
+ const dec=invoiceFor(card,[],rows,'2026-12');
+ assert.equal(dec.amount,160);assert.equal(dec.items.length,3);assert.equal(dec.estimated,true);
+ assert.equal(invoiceFor(card,[],rows,'2027-01').amount,120);
+ assert.equal(invoiceFor(card,[],rows,'2027-02').amount,null);
 });
-
-import {openBill} from '../src/bank-overview.js';
-test('A fatura considera só a parcela do ciclo mesmo com saldo acumulado no cartão',()=>{
-  const card={ref:'card',currency:'BRL',openDueDate:'2026-12-05'};
-  const purchase={accountRef:'card',billPeriod:'2026-12',currency:'BRL',direction:'Saída',amount:45};
-  const rows=[purchase,{...purchase,installment:'3/10',amount:120},{...purchase,direction:'Entrada',amount:5},
-    {...purchase,operation:'PAGAMENTO_FATURA',amount:400},{...purchase,billPeriod:'2027-01',amount:120}];
-  const estimate=openBill(card,[],rows,'2026-11-16');
-  assert.equal(estimate.amount,160);assert.equal(estimate.items.length,3);assert.equal(estimate.estimated,true);
-  assert.equal(openBill({...card,openBalance:175},[],rows,'2026-11-16').amount,160);
+test('Fatura fechada usa total do banco e referência da fatura antes da data da compra',()=>{
+ const bills=[{ref:'bill',cardRef:'card',dueDate:'2027-01-05',amount:500,currency:'BRL'}];
+ const rows=[{...base,billRef:'bill'},{...base,billRef:'missing'}];
+ assert.equal(invoiceFor(card,bills,rows,'2026-12').amount,null);
+ const jan=invoiceFor(card,bills,rows,'2027-01');
+ assert.equal(jan.amount,500);assert.equal(jan.items.length,1);assert.equal(jan.estimated,false);
+});
+test('Parcela futura sem forecast continua visível com agrupamento explicitamente aproximado',()=>{
+ const row={...base,billPeriod:undefined,date:'2027-01-27',installment:'4/10',amount:120};
+ const invoice=invoiceFor(card,[],[row],'2027-01');
+ assert.equal(invoice.amount,120);assert.equal(invoice.inferred,true);
 });

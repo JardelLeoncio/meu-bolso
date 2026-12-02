@@ -20,3 +20,11 @@ test('Fluxo por conta e consumo por categoria usam bases distintas',()=>{
   assert.equal(categoryFor(row('Mercado Pago',30)),'review');
   assert.equal(categoryFor(row('Pix enviado',10)),'review');
 });
+
+test('Classificação usa categorias bancárias e preserva ajustes manuais',()=>{
+ const row={direction:'Saída',account:'Cartão',description:'Loja exemplo',categoryHint:'Electronics'};
+ assert.equal(categoryFor(row),'shopping');
+ assert.equal(categoryFor({...row,categoryHint:'Utilities'}),'services');
+ assert.equal(categoryFor({...row,direction:'Entrada',categoryHint:'',description:'Pix recebido'}),'otherIncome');
+ assert.equal(categoryFor({...row,chosen:'education'}),'education');
+});

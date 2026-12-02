@@ -39,7 +39,7 @@ function rpc(name: string, body: unknown, key: string, authorization: string) {
 type Movement = {
   bank: string; account: string; direction: string; date: string; description: string;
   currency: string; amount: number; pending: boolean; ref: string;
-  installment?: string; billPeriod?: string; categoryHint: string; operation: string; cardName: string; accountRef: string;
+  installment?: string; billPeriod?: string; billRef?: string; categoryHint: string; operation: string; cardName: string; accountRef: string;
 };
 type Bill = {ref:string; cardRef:string; bank:string; cardName:string; dueDate:string; amount:number; currency:string};
 async function reference(account:string, id:string) {
@@ -49,21 +49,29 @@ async function reference(account:string, id:string) {
 }
 type Summary = {
   ref:string; bank:string; type:'BANK'|'CREDIT'; name:string; currency:string;
-  openBalance:number|null; openDueDate:string|null; balance:number|null; savings:number|null; limit:number|null; available:number|null;
+  openBalance:number|null; openDueDate:string|null; balance:number|null; savings:number|null; reserved:number|null; limit:number|null; available:number|null;
 };
 const numberOrNull = (v:unknown):number|null => typeof v==='number' && Number.isFinite(v)?v:null;
 function savingsOf(account:{currencyCode?:string; bankData?:{reservedBalances?:Array<{
   name?:string; availableAmounts?:Array<{amount?:number;currency?:string;currencyCode?:string}>;
-}>}}) {
+}>}}, namedOnly = true) {
   const amounts:number[]=[];
   for(const pot of account.bankData?.reservedBalances ?? []) {
-    if(!/\b(cofrinhos?|caixinhas?|cofres?)\b/i.test(pot.name ?? '')) continue;
+    if(namedOnly && !/\b(cofrinhos?|caixinhas?|cofres?)\b/i.test(pot.name ?? '')) continue;
     for(const entry of pot.availableAmounts ?? []) {
       if((entry.currencyCode ?? entry.currency ?? account.currencyCode)!==account.currencyCode)continue;
       if(typeof entry.amount==='number' && Number.isFinite(entry.amount) && entry.amount>=0)amounts.push(entry.amount);
     }
   }
   return amounts.length?amounts.reduce((sum,n)=>sum+Math.round(100*n),0)/100:null;
+}
+function reservedOf(account: Parameters<typeof savingsOf>[0] & {balance?:number; bankData?:{closingBalance?:number}}, openFinance:boolean) {
+  const detailed=savingsOf(account,false);
+  if(detailed!==null)return detailed;
+  // Open Finance closingBalance includes blocked/reserved money; it is not spendable balance.
+  const closing=numberOrNull(account.bankData?.closingBalance), available=numberOrNull(account.balance);
+  return openFinance && closing!==null && available!==null && closing>=available
+    ? Math.round((closing-available)*100)/100 : null;
 }
 async function loadPreview() {
   const sources = [
@@ -144,6 +152,7 @@ async function loadPreview() {
           openDueDate:cardName && account.creditData?.balanceDueDate ? String(account.creditData.balanceDueDate).slice(0,10) : null,
           balance:account.type==='BANK'?numberOrNull(account.balance):null,
           savings:account.type==='BANK'?savingsOf(account):null,
+          reserved:account.type==='BANK'?reservedOf(account,info.connector?.isOpenFinance === true):null,
           limit:numberOrNull(account.creditData?.creditLimit),available:numberOrNull(account.creditData?.availableCreditLimit)});
         if(cardName) await loadBills(bank,cardName,account.id,accountRef);
         const dateFrom=cardName ? cycleStart.toISOString().slice(0,10) : from;
@@ -159,13 +168,13 @@ async function loadPreview() {
             const date = String(movement.date).slice(0,10);
             if (date<dateFrom || date>dateTo) continue;
             const metadata=movement.creditCardMetadata;
-            if ((date<queryFrom || date>to) && (!metadata?.billForecastDate || metadata.billId)) continue;
             movements.set(account.id+'/'+movement.id,{
               bank, account:account.type==='CREDIT'?'Cartão':'Conta', cardName,accountRef,
               ...(cardName && Number.isInteger(metadata?.installmentNumber) && Number.isInteger(metadata?.totalInstallments) && metadata.installmentNumber>0 && metadata.totalInstallments>=metadata.installmentNumber
                 ? {installment:`${metadata.installmentNumber}/${metadata.totalInstallments}`} : {}),
               ...(cardName && !movement.creditCardMetadata?.billId && /^\d{4}-(0[1-9]|1[0-2])$/.test(movement.creditCardMetadata?.billForecastDate ?? '')
                 ? {billPeriod:movement.creditCardMetadata.billForecastDate} : {}),
+              ...(cardName && metadata?.billId ? {billRef:await reference(account.id,String(metadata.billId))} : {}),
               ref:await reference(account.id,String(movement.id)),
               categoryHint:String(movement.category||movement.merchant?.category||'').slice(0,100),
               operation:String(movement.operationType||'').slice(0,50),
@@ -186,7 +195,7 @@ async function loadPreview() {
     }
     if (!eligibleAccounts) throw new PreviewError(503,'connection');
   }
-  return {version:2,from,to,fetchedAt,cardFrom:queryFrom,cycleRows:[...movements.values()].filter(row=>(row.date<queryFrom || row.date>to) && row.billPeriod),earlierCardRows:[...movements.values()].filter(row=>row.date>=queryFrom && row.date<from),accounts:[...summaries.values()],bills:[...bills.values()].sort((a,b)=>b.dueDate.localeCompare(a.dueDate)),billNotes:[...billNotes],movements:[...movements.values()].filter(row=>row.date>=from && row.date<=to).sort((a,b)=>b.date.localeCompare(a.date))};
+  return {version:2,from,to,fetchedAt,cardFrom:queryFrom,cycleRows:[...movements.values()].filter(row=>row.date<queryFrom || row.date>to),earlierCardRows:[...movements.values()].filter(row=>row.date>=queryFrom && row.date<from),accounts:[...summaries.values()],bills:[...bills.values()].sort((a,b)=>b.dueDate.localeCompare(a.dueDate)),billNotes:[...billNotes],movements:[...movements.values()].filter(row=>row.date>=from && row.date<=to).sort((a,b)=>b.date.localeCompare(a.date))};
 }
 Deno.serve(async request=>{
   if (request.method==='OPTIONS') return new Response(null,{status:204,headers});
