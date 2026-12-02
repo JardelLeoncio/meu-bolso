@@ -110,36 +110,29 @@ function matchCharge(pool, candidate) {
   return true;
 }
 
-function monthNumber(period) {
-  const [year,month] = period.split('-').map(Number);
-  return year * 12 + month - 1;
+function projectedParts(rows, offset, sourceCycle) {
+  const result = [];
+  for (const row of rows) {
+    const part = installmentOf(row);
+    if (!part || !merchant(row) || row.direction !== 'Saída') continue;
+    const number = part.number + offset;
+    if (number < 1 || number > part.count) continue;
+    result.push({...row, sourceCycle, sourceInstallment:part.number + '/' + part.count, installment:number + '/' + part.count});
+  }
+  return result;
 }
 
-function remainingInstallments(observations, current, period) {
-  const target = monthNumber(period);
-  const candidates = [];
-  // Prefer the nearest cycle; at equal distance prefer the previous invoice.
-  const cycles = [...observations.keys()].sort((a,b) =>
-    Math.abs(target-monthNumber(a)) - Math.abs(target-monthNumber(b)) || a.localeCompare(b));
-  for (const cycle of cycles) {
-    const offset = target - monthNumber(cycle);
-    const unmatched = [...candidates];
-    for (const row of observations.get(cycle)) {
-      const part = installmentOf(row);
-      const number = part.number + offset;
-      if (number < 1 || number > part.count) continue;
-      const projection = {...row, installment:number + '/' + part.count,
-        sourceCycle:cycle, sourceInstallment:part.number + '/' + part.count};
-      if (!matchCharge(unmatched,projection)) candidates.push(projection);
-    }
-  }
+function remainingInstallments(previous, current, following, period) {
+  const before = projectedParts(previous,1,shiftPeriod(period,-1)), after = projectedParts(following,-1,shiftPeriod(period,1));
+  const unmatchedBefore = [...before];
+  const candidates = [...before,...after.filter(row => !matchCharge(unmatchedBefore,row))];
   const actual = current.filter(row => row.direction === 'Saída');
   return candidates.filter(row => !matchCharge(actual,row));
 }
 
 // Bank-linked purchases belong to their confirmed invoice. An explicit forecast
 // can identify a separate open cycle for the same card and month.
-export function invoicesFor(card, bills, movements, period) {
+export function invoicesFor(card, bills, movements, period, archived = []) {
   const ownBills = new Map(bills
     .filter(bill => bill.cardRef === card.ref && bill.currency === card.currency)
     .map(bill => [bill.ref, bill]));
@@ -152,7 +145,7 @@ export function invoicesFor(card, bills, movements, period) {
   } : null;
   const open = {bills:[], amount:0, items:[], inferred:false};
   const seen = new Set();
-  const observations = new Map();
+  const priorItems = [], followingItems = [];
   const nextMonth = shiftPeriod(period,1);
   const previousMonth = shiftPeriod(period,-1);
   const closedMonths = new Set([...ownBills.values()].map(bill => bill.dueDate.slice(0,7)));
@@ -166,10 +159,8 @@ export function invoicesFor(card, bills, movements, period) {
     const inferred = !linked && !row.billPeriod;
     let month = linked ? linked.dueDate.slice(0,7) : row.billPeriod || row.date?.slice(0,7);
     if (inferred && row.pending && month && closedMonths.has(month)) month = shiftPeriod(month,1);
-    if (month && month !== period && month <= nextMonth && row.direction === 'Saída' && installmentOf(row) && merchant(row)) {
-      if (!observations.has(month)) observations.set(month,[]);
-      observations.get(month).push(row);
-    }
+    if (month === previousMonth) priorItems.push(row);
+    if (month === nextMonth) followingItems.push(row);
     if (month !== period) continue;
 
     const target = linked || (inferred && closed && !row.pending) ? closed : open;
@@ -181,7 +172,20 @@ export function invoicesFor(card, bills, movements, period) {
   for (const invoice of [closed,open]) {
     invoice?.items.sort((a,b) => b.date.localeCompare(a.date));
   }
-  open.expected = closed ? [] : remainingInstallments(observations,open.items,period);
+  if (card.bank === 'Mercado Pago' && !closed && open.items.length) {
+    const archivedRefs = new Set(archived.map(row => row.ref));
+    const liveOnly = priorItems.filter(row => !archivedRefs.has(row.ref));
+    for (const row of archived) {
+      if (!row.ref || seen.has(row.ref) || row.absent || row.accountRef !== card.ref ||
+          row.currency !== card.currency || row.direction !== 'Saída' || !valid(row.amount) || categoryFor(row) === 'bill') continue;
+      const cycle = row.billRef ? ownBills.get(row.billRef)?.dueDate.slice(0,7) : row.billPeriod;
+      if (cycle !== previousMonth) continue;
+      seen.add(row.ref);
+      if (installmentOf(row) && !matchCharge(liveOnly,row)) priorItems.push(row);
+    }
+  }
+  const canEstimate = card.bank !== 'Mercado Pago' || open.items.length || card.openDueDate?.slice(0,7) === period || closedMonths.has(previousMonth);
+  open.expected = !closed && canEstimate ? remainingInstallments(priorItems,open.items,followingItems,period) : [];
   if (open.expected.length) {
     const projectedCents = open.expected.reduce((sum,row) => sum + Math.round(row.amount*100),0);
     open.estimate = (Math.round(open.amount*100) + projectedCents) / 100;
@@ -268,7 +272,7 @@ export function setupCredit(format) {
       expected.replaceChildren();
       if (invoice.expected?.length) {
         expected.append(element('strong','','Parcelas a confirmar'));
-        expected.append(element('p','','Lançamentos recebidos: ' + format(invoice.amount ?? 0,card.currency) + '. A estimativa inclui as parcelas abaixo, identificadas no histórico de parcelas.'));
+        expected.append(element('p','','Lançamentos recebidos: ' + format(invoice.amount ?? 0,card.currency) + '. A estimativa inclui as parcelas abaixo, identificadas na fatura anterior ou na seguinte.'));
         for (const part of invoice.expected) {
           const [year,month] = part.sourceCycle.split('-');
           const source = 'Base: parcela ' + part.sourceInstallment + ' de ' + month + '/' + year;
@@ -294,11 +298,14 @@ export function setupCredit(format) {
     for (const card of accounts) {
       const selected = period || currentMonth;
       const bills = snapshot.bills || [];
-      const current = invoicesFor(card,bills,movements,selected);
+      const closedThisMonth = bills.some(bill=>bill.cardRef===card.ref && bill.currency===card.currency && bill.dueDate.slice(0,7)===currentMonth);
+      const activeCycle = closedThisMonth ? shiftPeriod(currentMonth,1) : currentMonth;
+      const previousRows = cycle => cycle===activeCycle && card.bank==='Mercado Pago' ? snapshot.previousInvoiceRows : undefined;
+      const current = invoicesFor(card,bills,movements,selected,previousRows(selected));
       const nextCycle = !period && current.closed ? shiftPeriod(selected,1) : selected;
       let open = current.open;
       if (nextCycle !== selected) {
-        const next = invoicesFor(card,bills,movements,nextCycle);
+        const next = invoicesFor(card,bills,movements,nextCycle,previousRows(nextCycle));
         open = next.closed ? null : next.open;
       }
       const cycles = [

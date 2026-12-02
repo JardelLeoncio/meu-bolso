@@ -50,31 +50,30 @@ export function setupBankPreview(client,currentSession) {
   const historyStatus=el('invoice-history-status');
 
   async function loadInstallmentHistory() {
-    if (currentPage !== 'banks' || !snapshot?.to || currentSession() === null) return;
+    if (currentPage !== 'banks' || !snapshot?.to || currentSession() === null ||
+        !snapshot.accounts?.some(card=>card.bank==='Mercado Pago' && card.type==='CREDIT')) return;
     const month = snapshot.to.slice(0,7);
     if (history?.month !== month) history={month, rows:new Map(),loading:false,lastAttempt:0};
     const batch = history;
     const session = currentSession();
     if (batch.loading || Date.now()-batch.lastAttempt < 300000) return;
     const [year,number] = month.split('-').map(Number);
-    // The archive uses purchase dates, which can precede the invoice month.
-    const months = Array.from({length:12},(_,i) =>
+    // A purchase on the previous invoice can have been made one calendar month earlier.
+    const months = Array.from({length:2},(_,i) =>
       new Date(Date.UTC(year,number-2-i,1)).toISOString().slice(0,7)).filter(key=>!batch.rows.has(key));
     if (!months.length) return;
     batch.loading=true;
     batch.lastAttempt=Date.now();
-    historyStatus.textContent='Conferindo parcelas no histórico…';
-    for (let start=0;start<months.length;start+=3) {
-      if (batch!==history || session!==currentSession()) return;
-      await Promise.all(months.slice(start,start+3).map(async key=>{
-        try {
-          const {data,error}=await client.rpc('bolso_finance_period',{p_month:key});
-          if (!error && Array.isArray(data?.rows)) {
-            batch.rows.set(key,data.rows.filter(row=>row.account==='Cartão' && row.accountRef && !row.absent && row.date?.slice(0,7)===key));
-          }
-        } catch { /* Missing months can be retried with the next preview. */ }
-      }));
-    }
+    historyStatus.textContent='Conferindo a fatura anterior do Mercado Pago…';
+    await Promise.all(months.map(async key=>{
+      try {
+        const {data,error}=await client.rpc('bolso_finance_period',{p_month:key});
+        if (!error && Array.isArray(data?.rows)) {
+          batch.rows.set(key,data.rows.filter(row=>row.bank==='Mercado Pago' && row.account==='Cartão' &&
+            row.accountRef && !row.absent && (row.billPeriod || row.billRef) && row.date?.slice(0,7)===key));
+        }
+      } catch { /* Retry unavailable periods on the next preview. */ }
+    }));
     if (batch!==history || session!==currentSession()) return;
     batch.loading=false;
     historyStatus.textContent=months.some(key=>!batch.rows.has(key)) ? 'Parte do histórico está indisponível. A estimativa usa as parcelas já recebidas.' : '';
@@ -82,9 +81,8 @@ export function setupBankPreview(client,currentSession) {
   }
   function renderBills(){
     const periods=new Set([localDate().slice(0,7)]);
-    const cardRows=cardMovements(snapshot);
     const data=snapshot && history && history.month===snapshot.to?.slice(0,7)
-      ? {...snapshot,cardRows:[...cardRows,...Array.from(history.rows.values()).flat().filter(row=>row.date<snapshot.from)]} : snapshot;
+      ? {...snapshot,previousInvoiceRows:Array.from(history.rows.values()).flat().filter(row=>row.date<snapshot.from)} : snapshot;
     for(const row of cardMovements(data))if(row.account==='Cartão')periods.add(row.billPeriod || row.date.slice(0,7));
     for(const bill of snapshot?.bills || [])periods.add(bill.dueDate.slice(0,7));
     if(selectedPeriod)periods.add(selectedPeriod);

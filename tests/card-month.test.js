@@ -106,7 +106,8 @@ test('A última parcela aparece com base no histórico mesmo sem compra no ciclo
  const fifth=purchase('b','2026-11','5/6',30.01);
  const last=purchase('c','2026-12','6/6',30.02);
  const invoice=(rows,month='2026-12')=>invoicesFor(card,[],rows,month).open;
- for(const rows of [[fifth],[fourth],[fourth,fifth],[fifth,fourth,fifth]]) {
+ assert.equal(invoice([fourth]),null);
+ for(const rows of [[fifth],[fourth,fifth],[fifth,fourth,fifth]]) {
    const prediction=invoice(rows);
    assert.deepEqual(prediction.expected.map(row=>row.installment),['6/6']);
    assert.equal(prediction.estimate,rows.includes(fifth)?30.01:30);
@@ -124,4 +125,29 @@ test('Uma compra registrada em outubro pode servir de base na fatura fechada de 
  assert.equal(open.expected[0].sourceCycle,'2026-11');
  assert.equal(open.expected[0].installment,'6/6');
  assert.equal(invoicesFor(card,[bill],[prior],'2027-01').open,null);
+});
+
+test('Mercado Pago completa só as duas parcelas vizinhas ausentes e mantém a cobrança real',()=>{
+ const mp={...card,bank:'Mercado Pago'};
+ const item=(ref,cycle,description,installment,amount)=>({...base,ref,billPeriod:cycle,description,installment,amount});
+ const current=item('real','2026-12','Material de teste','2/3',25);
+ const before=item('hist','2026-11','Loja final','5/6',40);
+ const next=item('next','2027-01','Loja próxima','3/4',50);
+ const represented=item('known','2026-11','Material de teste','1/3',25);
+ const archive=[before,represented,{...before,ref:'older',description:'Fora do ciclo',billPeriod:'2026-10'},
+   {...before,ref:'ended',installment:'6/6'},{...before,ref:'uncertain',billPeriod:undefined},
+   {...before,ref:'other-card',accountRef:'unrelated'}, {...before,ref:'missing',absent:true}];
+ const {open}=invoicesFor(mp,[],[current,next],'2026-12',archive);
+ assert.equal(open.amount,25);
+ assert.equal(open.estimate,115);
+ assert.deepEqual(open.expected.map(row=>row.installment),['6/6','2/4']);
+ const liveBefore={...before,ref:'live'};
+ assert.equal(invoicesFor(mp,[],[current,next,liveBefore],'2026-12',archive).open.estimate,115);
+ assert.equal(invoicesFor(mp,[],[],'2026-12',archive).open,null);
+ const itau=invoicesFor({...card,bank:'Itaú'},[],[current,next],'2026-12',archive);
+ assert.deepEqual(itau,invoicesFor({...card,bank:'Itaú'},[],[current,next],'2026-12'));
+ const confirmed=item('new','2026-12','Loja final','6/6',40);
+ const updated=invoicesFor(mp,[],[current,next,confirmed],'2026-12',archive).open;
+ assert.deepEqual(updated.expected.map(row=>row.installment),['2/4']);
+ assert.equal(updated.estimate,115);
 });
