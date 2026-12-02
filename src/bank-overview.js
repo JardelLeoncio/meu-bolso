@@ -1,5 +1,5 @@
 import {movementRow} from './movement-row.js';
-import {categoryFor} from './finance.js';
+import {categories,categoryFor} from './finance.js';
 const el=id=>document.getElementById(id);
 const brl=n=>new Intl.NumberFormat('pt-BR',{style:'currency',currency:'BRL'}).format(n);
 const valid=Number.isFinite;
@@ -82,24 +82,52 @@ function installmentOf(row) {
   return number > 0 && number <= count ? {number,count} : null;
 }
 
-// A previous installment is a reminder until a matching charge arrives.
-function remainingInstallments(previous, current) {
-  const name = row => (row.description || '').toLowerCase().replace(/(?:parc(?:ela)?\.?\s*)?\d{1,2}\s*\/\s*\d{1,2}/gi,'').trim();
-  const available = current.filter(row => row.direction === 'Saída');
-  const expected = [];
-  for (const row of previous) {
-    const part = installmentOf(row);
-    if (!part || part.number >= part.count || row.direction !== 'Saída') continue;
-    const match = available.findIndex(next => {
-      const nextPart = installmentOf(next);
-      return name(next) === name(row) && (nextPart
-        ? nextPart.number === part.number + 1 && nextPart.count === part.count
-        : next.amount === row.amount);
-    });
-    if (match >= 0) available.splice(match,1);
-    else expected.push({name:row.description, installment:(part.number + 1) + '/' + part.count});
+function merchant(row) {
+  return (row.description || '').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase()
+    .replace(/(?:parc(?:ela)?\.?\s*)?\d{1,2}\s*\/\s*\d{1,2}/gi,'').replace(/[^a-z0-9]/g,'');
+}
+
+// Match one charge per plan. Providers can truncate merchant names differently
+// and distribute rounding cents across installments.
+function matchCharge(pool, candidate) {
+  const name = merchant(candidate);
+  const part = installmentOf(candidate);
+  let best = -1, score = Infinity;
+  for (const [index,row] of pool.entries()) {
+    const other = merchant(row), otherPart = installmentOf(row);
+    if (!name || !other || !part) continue;
+    if (otherPart && (otherPart.number !== part.number || otherPart.count !== part.count)) continue;
+    const cents = Math.abs(Math.round(row.amount*100) - Math.round(candidate.amount*100));
+    const exact = name === other;
+    const prefix = Math.min(name.length,other.length) >= 8 && (name.startsWith(other) || other.startsWith(name));
+    if (!exact && !(prefix && otherPart && cents <= 5)) continue;
+    if (otherPart ? cents > 5 : cents !== 0) continue;
+    const rank = (otherPart ? 0 : 1e10) + (exact ? 0 : 1e9) + cents;
+    if (rank < score) { best = index; score = rank; }
   }
-  return expected;
+  if (best < 0) return false;
+  pool.splice(best,1);
+  return true;
+}
+
+function projectedParts(rows, offset) {
+  const result = [];
+  for (const row of rows) {
+    const part = installmentOf(row);
+    if (!part || !merchant(row) || row.direction !== 'Saída') continue;
+    const number = part.number + offset;
+    if (number < 1 || number > part.count) continue;
+    result.push({...row, installment:number + '/' + part.count});
+  }
+  return result;
+}
+
+function remainingInstallments(previous, current, following) {
+  const before = projectedParts(previous,1), after = projectedParts(following,-1);
+  const unmatchedBefore = [...before];
+  const candidates = [...before,...after.filter(row => !matchCharge(unmatchedBefore,row))];
+  const actual = current.filter(row => row.direction === 'Saída');
+  return candidates.filter(row => !matchCharge(actual,row));
 }
 
 // Bank-linked purchases belong to their confirmed invoice. An explicit forecast
@@ -117,7 +145,8 @@ export function invoicesFor(card, bills, movements, period) {
   } : null;
   const open = {bills:[], amount:0, items:[], inferred:false};
   const seen = new Set();
-  const priorItems = [];
+  const priorItems = [], followingItems = [];
+  const nextMonth = shiftPeriod(period,1);
   const previousMonth = shiftPeriod(period,-1);
   const closedMonths = new Set([...ownBills.values()].map(bill => bill.dueDate.slice(0,7)));
   for (const row of movements) {
@@ -131,6 +160,7 @@ export function invoicesFor(card, bills, movements, period) {
     let month = linked ? linked.dueDate.slice(0,7) : row.billPeriod || row.date?.slice(0,7);
     if (inferred && row.pending && month && closedMonths.has(month)) month = shiftPeriod(month,1);
     if (month === previousMonth) priorItems.push(row);
+    if (month === nextMonth) followingItems.push(row);
     if (month !== period) continue;
 
     const target = linked || (inferred && closed && !row.pending) ? closed : open;
@@ -142,7 +172,11 @@ export function invoicesFor(card, bills, movements, period) {
   for (const invoice of [closed,open]) {
     invoice?.items.sort((a,b) => b.date.localeCompare(a.date));
   }
-  open.expected = closed ? [] : remainingInstallments(priorItems,open.items);
+  open.expected = closed ? [] : remainingInstallments(priorItems,open.items,followingItems);
+  if (open.expected.length) {
+    const projectedCents = open.expected.reduce((sum,row) => sum + Math.round(row.amount*100),0);
+    open.estimate = (Math.round(open.amount*100) + projectedCents) / 100;
+  }
   if (!open.items.length) open.amount = null;
   return {closed, open:open.items.length || open.expected.length || (!closed && closedMonths.has(previousMonth)) ? open : null};
 }
@@ -161,7 +195,8 @@ function element(tag, className, text) {
 function invoiceNote(invoice, group, period) {
   if (group === 'open') {
     const month = new Intl.DateTimeFormat('pt-BR',{month:'short',year:'numeric',timeZone:'UTC'}).format(new Date(period+'-01T12:00:00Z'));
-    return month + (invoice.items.length ? ' · Parcial' : invoice.expected.length ? ' · Parcelas a confirmar' : ' · Aguardando lançamentos');
+    if (invoice.expected.length) return month + ' · Estimativa com parcelas';
+    return month + (invoice.items.length ? ' · Parcial' : ' · Aguardando lançamentos');
   }
   return 'Vencimento ' + invoice.bills.map(bill => bill.dueDate.split('-').reverse().join('/')).join(', ');
 }
@@ -224,8 +259,8 @@ export function setupCredit(format) {
       expected.replaceChildren();
       if (invoice.expected?.length) {
         expected.append(element('strong','','Parcelas a confirmar'));
-        expected.append(element('p','','O ciclo anterior indica estas parcelas. Elas entram no total quando o banco enviar a cobrança.'));
-        for (const part of invoice.expected) expected.append(element('p','',part.name + ' · Próxima parcela ' + part.installment));
+        expected.append(element('p','','Lançamentos recebidos: ' + format(invoice.amount ?? 0,card.currency) + '. A estimativa inclui as parcelas abaixo, identificadas nos ciclos vizinhos.'));
+        for (const part of invoice.expected) expected.append(element('p','',part.description + ' · Parcela ' + part.installment + ' · ' + format(part.amount,card.currency) + ' · ' + categories[categoryFor(part)]));
       }
     }
     overview.hidden = true;
@@ -244,13 +279,24 @@ export function setupCredit(format) {
     limits.replaceChildren();
 
     for (const card of accounts) {
-      const periods = period ? [period] : [currentMonth,shiftPeriod(currentMonth,1)];
-      const cycles = periods.flatMap(cycle => Object.entries(invoicesFor(card,snapshot.bills || [],movements,cycle))
-        .map(([group,invoice]) => ({group,invoice,cycle})));
+      const selected = period || currentMonth;
+      const bills = snapshot.bills || [];
+      const current = invoicesFor(card,bills,movements,selected);
+      const nextCycle = !period && current.closed ? shiftPeriod(selected,1) : selected;
+      let open = current.open;
+      if (nextCycle !== selected) {
+        const next = invoicesFor(card,bills,movements,nextCycle);
+        open = next.closed ? null : next.open;
+      }
+      const cycles = [
+        {group:'closed',invoice:current.closed,cycle:selected},
+        {group:'open',invoice:open,cycle:nextCycle},
+      ];
       for (const {group,invoice,cycle} of cycles) {
         if (!invoice) continue;
         const key = group + '/' + card.ref + '/' + cycle;
-        const value = valid(invoice.amount) ? format(invoice.amount,card.currency) : 'A confirmar';
+        const amount = invoice.estimate ?? invoice.amount;
+        const value = valid(amount) ? format(amount,card.currency) : 'A confirmar';
         const note = invoiceNote(invoice,group,cycle);
         const entry = {card, invoice, group, value, note};
         const row = invoiceRow(card,value,note);

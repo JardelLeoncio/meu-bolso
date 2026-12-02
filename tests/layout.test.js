@@ -37,6 +37,7 @@ test('Interface: abertura, temas persistentes, responsividade e navegação por 
   ];
   const cycleRows=[
     {...previewRows[1],ref:'e'.repeat(64),billPeriod:monthKey(),description:'Livraria fictícia',amount:38},
+    {...previewRows[1],ref:'1'.repeat(64),bank:'Itaú',accountRef:'itau-card',billPeriod:monthKey(),description:'Loja fictícia',amount:17},
     {...previewRows[1],ref:'f'.repeat(64),bank:'Itaú',accountRef:'itau-card',description:'Farmácia fictícia',amount:27},
   ];
   let release;const gate=new Promise(r=>release=r);let first=true;let writes=0,bankWrites=0;
@@ -98,6 +99,11 @@ test('Interface: abertura, temas persistentes, responsividade e navegação por 
   assert.doesNotMatch(await page.locator('#expense-groups').innerText(),/Aluguel/);
   await expenseSearch.fill('');
   await page.locator('#add-button').click();await page.locator('#f-name').waitFor({state:'visible'});
+  await page.locator('#f-name').fill('Supermercado teste');
+  assert.equal(await page.locator('#f-category').inputValue(),'Alimentação');
+  await page.locator('#f-category').selectOption('Outros');
+  await page.locator('#f-name').fill('Farmácia teste');
+  assert.equal(await page.locator('#f-category').inputValue(),'Outros');
   await shot('redesign-modal-mobile');
   await page.locator('#close-modal').focus();await page.keyboard.press('Shift+Tab');assert.equal(await page.locator('#save-expense').evaluate(x=>x===document.activeElement),true);
   await page.keyboard.press('Tab');assert.equal(await page.locator('#close-modal').evaluate(x=>x===document.activeElement),true);
@@ -120,8 +126,9 @@ test('Interface: abertura, temas persistentes, responsividade e navegação por 
   const back=page.getByRole('button',{name:'Voltar às faturas'});
   const invoiceMonth=page.getByLabel('Mês da fatura');
   assert.match(await closed.innerText(),/400,00/);
-  assert.match(await open.innerText(),/38,00/);
-  assert.match(await open.innerText(),/Farmácia fictícia|Itaú/);
+  assert.equal(await open.getByRole('button').count(),2);
+  assert.match(await open.getByRole('button',{name:/Itaú/}).innerText(),/17,00/);
+  assert.doesNotMatch(await open.innerText(),/38,00|27,00/);
   assert.match(await open.innerText(),/85,50/);
   assert.equal(await invoiceMonth.inputValue(),'');
   assert.equal(await page.locator('#invoice-detail').isVisible(),false);

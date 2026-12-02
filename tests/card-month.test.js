@@ -67,3 +67,35 @@ test('Parcela identificada no final do nome é reconciliada com a cobrança do m
  assert.deepEqual(invoicesFor(card,[],[prior,next],'2027-01').open.expected,[]);
  assert.equal(invoicesFor(card,[],[{...prior,description:'COMPRA EM 02/06'}],'2027-01').open,null);
 });
+
+test('Parcela futura revela parcela anterior, sem duplicar nomes abreviados e diferenças de centavos',()=>{
+ const row=(ref,description,installment,amount,billPeriod)=>({...base,ref,description,installment,amount,billPeriod});
+ const before=row('before','Oficina Modelo','1/5',40,'2026-11');
+ const after=row('after','Oficina Model','3/5',39.99,'2027-01');
+ const unrelated=row('other','Outra loja','1/3',70,'2027-01');
+ const actual=row('actual','Oficina Modelo','2/5',40.01,'2026-12');
+ const oneOff=row('cash','Outra compra',null,12,'2026-12');
+ for (const evidence of [[after],[before,after]]) {
+   const {open}=invoicesFor(card,[],[...evidence,oneOff,unrelated],'2026-12');
+   assert.equal(open.expected.length,1);
+   assert.equal(open.expected[0].installment,'2/5');
+   assert.equal(open.amount,12);
+   assert.equal(open.estimate,12+open.expected[0].amount);
+   const updated=invoicesFor(card,[],[...evidence,oneOff,unrelated,actual],'2026-12').open;
+   assert.equal(updated.amount,52.01);
+   assert.equal(updated.estimate,undefined);
+   assert.deepEqual(updated.expected,[]);
+ }
+ const bills=[{ref:'closed',cardRef:'card',dueDate:'2026-12-07',amount:85,currency:'BRL'}];
+ const {closed,open}=invoicesFor(card,bills,[after],'2026-12');
+ assert.equal(closed.amount,85);
+ assert.equal(open,null);
+});
+test('Duas compras do mesmo estabelecimento são reconciliadas individualmente',()=>{
+ const part={...base,description:'Loja fictícia',installment:'2/5',billPeriod:'2027-01'};
+ const rows=[{...part,ref:'a'},{...part,ref:'b',amount:90},
+   {...base,ref:'real',description:'Loja fictícia',installment:'1/5',amount:90}];
+ const {open}=invoicesFor(card,[],rows,'2026-12');
+ assert.deepEqual(open.expected.map(row=>row.amount),[45]);
+ assert.equal(open.estimate,135);
+});

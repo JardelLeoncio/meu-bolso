@@ -14,11 +14,11 @@ test('Fluxo por conta e consumo por categoria usam bases distintas',()=>{
   ];
   const r=summarize(rows);
   assert.equal(r.cashIn,350000);assert.equal(r.cashOut,26277);
-  assert.deepEqual(r.spending,{market:12032,food:3545,fuel:9000});
+  assert.deepEqual(r.spending,{market:12032,food:3545,fuel:9000,otherExpense:1700});
   assert.equal(r.origins.salary,350000);assert.equal(r.pending,1);assert.equal(r.foreign,1);assert.equal(r.absent,1);
   assert.equal(categoryFor(row('Supermercado',30,{chosen:'food'})),'food');
-  assert.equal(categoryFor(row('Mercado Pago',30)),'review');
-  assert.equal(categoryFor(row('Pix enviado',10)),'review');
+  assert.equal(categoryFor(row('Mercado Pago',30)),'otherExpense');
+  assert.equal(categoryFor(row('Pix enviado',10)),'otherExpense');
 });
 
 test('Classificação usa categorias bancárias e preserva ajustes manuais',()=>{
@@ -27,4 +27,14 @@ test('Classificação usa categorias bancárias e preserva ajustes manuais',()=>
  assert.equal(categoryFor({...row,categoryHint:'Utilities'}),'services');
  assert.equal(categoryFor({...row,direction:'Entrada',categoryHint:'',description:'Pix recebido'}),'otherIncome');
  assert.equal(categoryFor({...row,chosen:'education'}),'education');
+});
+
+test('Compras e serviços digitais recebem categoria mesmo antes da confirmação bancária',()=>{
+ const row={direction:'Saída',account:'Cartão',pending:true};
+ for(const [description,expected] of [['DL*YouTub','leisure'],['Spotify','leisure'],['ChatGPT','services'],
+   ['APPLE.COM/BILL','services'],['MERCADOLIVRE*LOJA','shopping'],['MP*MP','otherExpense']]){
+   assert.equal(categoryFor({...row,description}),expected);
+ }
+ assert.equal(categoryFor({...row,description:'MP*MP',categoryHint:'Groceries'}),'market');
+ assert.equal(categoryFor({...row,direction:'A conferir',description:'Pix'}),'review');
 });
