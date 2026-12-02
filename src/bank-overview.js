@@ -66,6 +66,42 @@ function billControl(tile,bill,card) {
   action.append(select,button,feedback);tile.append(action);
 }
 
+function shiftPeriod(period, delta) {
+  const date = new Date(period + '-01T12:00:00Z');
+  date.setUTCMonth(date.getUTCMonth() + delta);
+  return date.toISOString().slice(0,7);
+}
+
+function installmentOf(row) {
+  const description = row.description || '';
+  const label = row.installment || description.match(/\bparc(?:ela)?\.?\s*(\d{1,2}\s*\/\s*\d{1,2})\b/i)?.[1]
+    || description.match(/\p{L}(\d{2}\/\d{2})\s*$/u)?.[1];
+  const match = label?.match(/^(\d{1,2})\s*\/\s*(\d{1,2})$/);
+  if (!match) return null;
+  const number = Number(match[1]), count = Number(match[2]);
+  return number > 0 && number <= count ? {number,count} : null;
+}
+
+// A previous installment is a reminder until a matching charge arrives.
+function remainingInstallments(previous, current) {
+  const name = row => (row.description || '').toLowerCase().replace(/(?:parc(?:ela)?\.?\s*)?\d{1,2}\s*\/\s*\d{1,2}/gi,'').trim();
+  const available = current.filter(row => row.direction === 'Saída');
+  const expected = [];
+  for (const row of previous) {
+    const part = installmentOf(row);
+    if (!part || part.number >= part.count || row.direction !== 'Saída') continue;
+    const match = available.findIndex(next => {
+      const nextPart = installmentOf(next);
+      return name(next) === name(row) && (nextPart
+        ? nextPart.number === part.number + 1 && nextPart.count === part.count
+        : next.amount === row.amount);
+    });
+    if (match >= 0) available.splice(match,1);
+    else expected.push({name:row.description, installment:(part.number + 1) + '/' + part.count});
+  }
+  return expected;
+}
+
 // Bank-linked purchases belong to their confirmed invoice. An explicit forecast
 // can identify a separate open cycle for the same card and month.
 export function invoicesFor(card, bills, movements, period) {
@@ -81,6 +117,9 @@ export function invoicesFor(card, bills, movements, period) {
   } : null;
   const open = {bills:[], amount:0, items:[], inferred:false};
   const seen = new Set();
+  const priorItems = [];
+  const previousMonth = shiftPeriod(period,-1);
+  const closedMonths = new Set([...ownBills.values()].map(bill => bill.dueDate.slice(0,7)));
   for (const row of movements) {
     if (row.accountRef !== card.ref || row.currency !== card.currency || !valid(row.amount) || categoryFor(row) === 'bill') continue;
     if (!['Entrada','Saída'].includes(row.direction) || (row.ref && seen.has(row.ref))) continue;
@@ -89,10 +128,12 @@ export function invoicesFor(card, bills, movements, period) {
     const linked = row.billRef && ownBills.get(row.billRef);
     if (row.billRef && !linked) continue;
     const inferred = !linked && !row.billPeriod;
-    const month = linked ? linked.dueDate.slice(0,7) : row.billPeriod || row.date?.slice(0,7);
+    let month = linked ? linked.dueDate.slice(0,7) : row.billPeriod || row.date?.slice(0,7);
+    if (inferred && row.pending && month && closedMonths.has(month)) month = shiftPeriod(month,1);
+    if (month === previousMonth) priorItems.push(row);
     if (month !== period) continue;
 
-    const target = linked || (inferred && closed) ? closed : open;
+    const target = linked || (inferred && closed && !row.pending) ? closed : open;
     target.items.push(row);
     target.inferred ||= inferred;
     if (target === open) open.amount += Math.round(row.amount * 100) * (row.direction === 'Entrada' ? -1 : 1);
@@ -101,7 +142,9 @@ export function invoicesFor(card, bills, movements, period) {
   for (const invoice of [closed,open]) {
     invoice?.items.sort((a,b) => b.date.localeCompare(a.date));
   }
-  return {closed, open:open.items.length ? open : null};
+  open.expected = closed ? [] : remainingInstallments(priorItems,open.items);
+  if (!open.items.length) open.amount = null;
+  return {closed, open:open.items.length || open.expected.length || (!closed && closedMonths.has(previousMonth)) ? open : null};
 }
 
 export function cardMovements(snapshot) {
@@ -115,8 +158,11 @@ function element(tag, className, text) {
   return node;
 }
 
-function invoiceNote(invoice, group) {
-  if (group === 'open') return 'Parcial dos lançamentos disponíveis';
+function invoiceNote(invoice, group, period) {
+  if (group === 'open') {
+    const month = new Intl.DateTimeFormat('pt-BR',{month:'short',year:'numeric',timeZone:'UTC'}).format(new Date(period+'-01T12:00:00Z'));
+    return month + (invoice.items.length ? ' · Parcial' : invoice.expected.length ? ' · Parcelas a confirmar' : ' · Aguardando lançamentos');
+  }
   return 'Vencimento ' + invoice.bills.map(bill => bill.dueDate.split('-').reverse().join('/')).join(', ');
 }
 
@@ -152,6 +198,7 @@ export function setupCredit(format) {
     overview.hidden = false;
     el('invoice-line-items').replaceChildren();
     el('invoice-link').replaceChildren();
+    el('invoice-expected').replaceChildren();
     el('invoice-card-title').textContent = '';
     el('invoice-card-value').textContent = '';
     el('invoice-card-status').textContent = '';
@@ -173,6 +220,13 @@ export function setupCredit(format) {
       for (const bill of invoice.bills) billControl(link,bill,card);
       el('invoice-line-items').replaceChildren(...invoice.items.map(row => movementRow(row,format,'Confirmado')));
       el('invoice-no-items').hidden = invoice.items.length > 0;
+      const expected = el('invoice-expected');
+      expected.replaceChildren();
+      if (invoice.expected?.length) {
+        expected.append(element('strong','','Parcelas a confirmar'));
+        expected.append(element('p','','O ciclo anterior indica estas parcelas. Elas entram no total quando o banco enviar a cobrança.'));
+        for (const part of invoice.expected) expected.append(element('p','',part.name + ' · Próxima parcela ' + part.installment));
+      }
     }
     overview.hidden = true;
     detail.hidden = false;
@@ -180,9 +234,9 @@ export function setupCredit(format) {
 
   back.addEventListener('click',() => closeDetail(true));
 
-  return (snapshot, bank, accountRef, period) => {
+  return (snapshot, bank, accountRef, period, currentMonth) => {
     const accounts = (snapshot?.accounts || []).filter(card =>
-      card.type === 'CREDIT' && (!bank || card.bank === bank) && (!accountRef || card.ref === accountRef));
+      card.type === 'CREDIT');
     const movements = cardMovements(snapshot);
     const byGroup = {open:[], closed:[]};
     const entries = new Map();
@@ -190,13 +244,14 @@ export function setupCredit(format) {
     limits.replaceChildren();
 
     for (const card of accounts) {
-      const invoices = invoicesFor(card,snapshot.bills || [],movements,period);
-      for (const group of ['open','closed']) {
-        const invoice = invoices[group];
+      const periods = period ? [period] : [currentMonth,shiftPeriod(currentMonth,1)];
+      const cycles = periods.flatMap(cycle => Object.entries(invoicesFor(card,snapshot.bills || [],movements,cycle))
+        .map(([group,invoice]) => ({group,invoice,cycle})));
+      for (const {group,invoice,cycle} of cycles) {
         if (!invoice) continue;
-        const key = group + '/' + card.ref;
-        const value = format(invoice.amount,card.currency);
-        const note = invoiceNote(invoice,group);
+        const key = group + '/' + card.ref + '/' + cycle;
+        const value = valid(invoice.amount) ? format(invoice.amount,card.currency) : 'A confirmar';
+        const note = invoiceNote(invoice,group,cycle);
         const entry = {card, invoice, group, value, note};
         const row = invoiceRow(card,value,note);
         row.addEventListener('click',() => {
@@ -209,6 +264,7 @@ export function setupCredit(format) {
         byGroup[group].push(row);
       }
 
+      if ((bank && card.bank !== bank) || (accountRef && card.ref !== accountRef)) continue;
       const line = element('article');
       line.append(element('b','',card.bank + ' · ' + card.name));
       for (const [label,n] of [['Limite total',card.limit],['Disponível',card.available]]) {
@@ -229,7 +285,6 @@ export function setupCredit(format) {
       status.append(element('p','tiny-note',message));
     }
     for (const message of snapshot?.billNotes || []) {
-      if (bank && !message.startsWith(bank + ' · ')) continue;
       status.append(element('p','tiny-note',message));
     }
     if (!limits.childElementCount) {

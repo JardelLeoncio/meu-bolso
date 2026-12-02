@@ -36,3 +36,34 @@ test('Fatura confirmada e previsão do mesmo mês mantêm totais e lançamentos 
  assert.equal(open.amount,45);
  assert.deepEqual(open.items.map(row=>row.ref),['forecast']);
 });
+
+test('Parcela anterior indica continuidade sem inflar a fatura; cobrança real substitui previsão',()=>{
+ const prior={...base,ref:'prior',description:'Loja',installment:'2/5'};
+ const rows=[prior];
+ const jan=()=>invoicesFor(card,[],rows,'2027-01').open;
+ assert.equal(jan().amount,null);
+ assert.equal(jan().expected[0].installment,'3/5');
+ rows.push({...prior,ref:'next',billPeriod:'2027-01',installment:'3/5'});
+ assert.equal(jan().amount,45);
+ assert.deepEqual(jan().expected,[]);
+});
+test('Compra pendente sem ciclo explícito após fatura informada entra no próximo ciclo como parcial',()=>{
+ const bills=[{ref:'bill',cardRef:'card',currency:'BRL',dueDate:'2026-12-07',amount:200}];
+ const rows=[{...base,pending:true,billPeriod:undefined,installment:'4/6'}];
+ assert.equal(invoicesFor(card,bills,rows,'2026-12').closed.items.length,0);
+ const {open}=invoicesFor(card,bills,rows,'2027-01');
+ assert.equal(open.amount,45);assert.ok(open.inferred);
+});
+
+test('Próximo ciclo de um cartão fechado aparece mesmo antes do primeiro lançamento',()=>{
+ const bill={ref:'bill',cardRef:'card',currency:'BRL',dueDate:'2026-12-07',amount:200};
+ assert.equal(invoicesFor(card,[bill],[],'2027-01').open.amount,null);
+ assert.equal(invoicesFor(card,[bill],[],'2027-02').open,null);
+});
+test('Parcela identificada no final do nome é reconciliada com a cobrança do mês seguinte',()=>{
+ const prior={...base,description:'LOJA EXEMPLO02/06'};
+ const next={...base,billPeriod:'2027-01',description:'LOJA EXEMPLO03/06'};
+ assert.equal(invoicesFor(card,[],[prior],'2027-01').open.expected[0].installment,'3/6');
+ assert.deepEqual(invoicesFor(card,[],[prior,next],'2027-01').open.expected,[]);
+ assert.equal(invoicesFor(card,[],[{...prior,description:'COMPRA EM 02/06'}],'2027-01').open,null);
+});

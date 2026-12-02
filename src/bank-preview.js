@@ -45,23 +45,24 @@ export function setupBankPreview(client,currentSession) {
   }
   const invoiceMonth=el('invoice-month');
   const renderCredit=setupCredit(amount);
-  let selectedPeriod=localDate().slice(0,7);
+  let selectedPeriod='';
   function renderBills(){
-    const periods=new Set([localDate().slice(0,7),selectedPeriod]);
+    const periods=new Set([localDate().slice(0,7)]);
     for(const row of cardMovements(snapshot))if(row.account==='Cartão')periods.add(row.billPeriod || row.date.slice(0,7));
     for(const bill of snapshot?.bills || [])periods.add(bill.dueDate.slice(0,7));
-    invoiceMonth.replaceChildren();
+    if(selectedPeriod)periods.add(selectedPeriod);
+    invoiceMonth.replaceChildren(new Option('Ciclos atuais',''));
     for(const period of [...periods].sort().reverse()){
       const label=new Intl.DateTimeFormat('pt-BR',{month:'long',year:'numeric',timeZone:'UTC'}).format(new Date(period+'-01T12:00:00Z'));
       invoiceMonth.add(new Option(label,period));
     }
     invoiceMonth.value=selectedPeriod;
     const card=snapshot?.accounts?.find(a=>a.ref===account.value && a.type==='CREDIT');
-    renderCredit(snapshot,institution.value,card?.ref||'',selectedPeriod);
+    renderCredit(snapshot,institution.value,card?.ref||'',selectedPeriod,localDate().slice(0,7));
   }
   invoiceMonth.addEventListener('change',()=>{selectedPeriod=invoiceMonth.value;renderBills();});
   function pane(name){
-    for(const view of ['statement','invoice','limits']) el(view+'-pane').hidden=view!==name;
+    for(const view of ['statement','limits']) el(view+'-pane').hidden=view!==name;
     document.querySelectorAll('[data-bank-view]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.bankView===name)));
   }
   document.querySelectorAll('[data-bank-view]').forEach(b=>b.addEventListener('click',()=>pane(b.dataset.bankView)));
@@ -72,7 +73,7 @@ export function setupBankPreview(client,currentSession) {
   for(const field of [filter,institution,account,kind,search])field.addEventListener(field===search?'input':'change',()=>{if(field===institution || field===kind)populateAccounts();shown=30;visibleDays=7;render();renderBills();});
   more.addEventListener('click',()=>{shown+=30;visibleDays+=7;render();});
   function clear(){
-    selectedPeriod=localDate().slice(0,7);
+    selectedPeriod='';
     controller?.abort();snapshot=null;attempted=null;lastAttempt=0;archived=null;kind.value='';populateAccounts();wallet(null,'');shown=30;filter.value='';institution.value='';search.value='';
     list.replaceChildren();status.textContent='';results.hidden=true;loading=false;
     document.querySelectorAll('[data-bank]').forEach(b=>b.setAttribute('aria-pressed',String(!b.dataset.bank)));pane('statement');renderBills();report.clear();

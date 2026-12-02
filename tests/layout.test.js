@@ -92,6 +92,11 @@ test('Interface: abertura, temas persistentes, responsividade e navegação por 
   await page.setViewportSize({width:390,height:844});await shot('redesign-settings-mobile');
   await page.locator('[data-page="overview"]').click();await shot('redesign-mobile-dark');
   await page.locator('[data-page="expenses"]').click();await shot('redesign-expenses-mobile');
+  const expenseSearch=page.getByRole('searchbox',{name:'Buscar despesa'});
+  await expenseSearch.fill('cartao');
+  assert.match(await page.locator('#expense-groups').innerText(),/Cartão de crédito/);
+  assert.doesNotMatch(await page.locator('#expense-groups').innerText(),/Aluguel/);
+  await expenseSearch.fill('');
   await page.locator('#add-button').click();await page.locator('#f-name').waitFor({state:'visible'});
   await shot('redesign-modal-mobile');
   await page.locator('#close-modal').focus();await page.keyboard.press('Shift+Tab');assert.equal(await page.locator('#save-expense').evaluate(x=>x===document.activeElement),true);
@@ -108,14 +113,17 @@ test('Interface: abertura, temas persistentes, responsividade e navegação por 
   assert.match(await page.locator('#bank-movements').innerText(),/Supermercado fictício/);
   await page.locator('[data-bank-view="limits"]').click();
   assert.match(await page.locator('#limits-list').innerText(),/2.800,00/);
-  await page.locator('[data-bank-view=invoice]').click();
-  assert.equal(await page.locator('[data-bank-view]').count(),3);
+  assert.equal(await page.locator('[data-bank-view]').count(),2);
+  assert.ok(await page.evaluate(()=>document.querySelector('#finance-bills').getBoundingClientRect().top < document.querySelector('[data-bank-view]').getBoundingClientRect().top));
   const closed=page.getByRole('region',{name:'Faturas fechadas'});
   const open=page.getByRole('region',{name:'Faturas em andamento'});
   const back=page.getByRole('button',{name:'Voltar às faturas'});
   const invoiceMonth=page.getByLabel('Mês da fatura');
   assert.match(await closed.innerText(),/400,00/);
   assert.match(await open.innerText(),/38,00/);
+  assert.match(await open.innerText(),/Farmácia fictícia|Itaú/);
+  assert.match(await open.innerText(),/85,50/);
+  assert.equal(await invoiceMonth.inputValue(),'');
   assert.equal(await page.locator('#invoice-detail').isVisible(),false);
   await invoiceMonth.selectOption(monthKey(1));
   assert.equal(await closed.isVisible(),false);
@@ -139,7 +147,8 @@ test('Interface: abertura, temas persistentes, responsividade e navegação por 
   await shot('finance-bills-mobile');
   await page.locator('[data-bank-view="statement"]').click();
   await page.locator('[data-bank="Itaú"]').click();
-  assert.equal(await page.locator('#finance-bills button').count(),0);
+  assert.match(await closed.innerText(),/400,00/);
+  assert.match(await open.innerText(),/38,00/);
   await page.locator('[data-bank=""]').click();
   assert.equal(archived,true);assert.equal(await page.locator('#finance-save, #bank-load, #wallet-refresh').count(),0);assert.equal(await page.locator('#overview .manual-report').count(),1);assert.equal(await page.locator('#expenses .manual-report').count(),0);
   await page.locator('[data-page="overview"]').click();await page.locator('#analysis-detail > summary').click();
@@ -160,7 +169,6 @@ test('Interface: abertura, temas persistentes, responsividade e navegação por 
   await shot('finance-home-mobile');
   await page.setViewportSize({width:1366,height:1000});await shot('finance-home-desktop');
   await page.locator('[data-page="banks"]').click();
-  await page.locator('[data-bank-view=invoice]').click();
   await closed.getByRole('button',{name:/Mercado Pago/}).click();
   await page.getByText('Vincular em Despesas',{exact:true}).click();
   await page.getByRole('combobox',{name:'Lançamento para esta fatura'}).selectOption('!new');
@@ -178,7 +186,6 @@ test('Interface: abertura, temas persistentes, responsividade e navegação por 
   }));
   await page.reload();await page.locator('.app-shell').waitFor({state:'visible'});
   await page.locator('[data-page="banks"]').click();
-  await page.locator('[data-bank-view=invoice]').click();
   await closed.getByRole('button',{name:/Mercado Pago/}).click();
   await page.getByText('Vinculada em Despesas',{exact:true}).waitFor({state:'visible'});
   assert.equal(await page.locator('#invoice-link select').count(),0);
